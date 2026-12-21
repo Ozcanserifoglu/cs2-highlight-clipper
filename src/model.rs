@@ -73,7 +73,7 @@ pub struct Shot {
     pub weapon: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Round {
     /// 1-based round number.
     pub number: u32,
@@ -81,6 +81,18 @@ pub struct Round {
     pub live_tick: u32,
     /// Tick when the round ended, if it did.
     pub end_tick: Option<u32>,
+    /// Team that won the round, from the `round_end` event.
+    #[serde(default)]
+    pub winner: Option<Team>,
+    /// Players alive on T or CT when freeze time ended, with their team.
+    #[serde(default)]
+    pub roster: Vec<RosterEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RosterEntry {
+    pub slot: Slot,
+    pub team: Team,
 }
 
 /// Everything the detector needs from one demo.
@@ -130,6 +142,15 @@ impl Timeline {
             .iter()
             .rev()
             .find(|r| r.live_tick <= tick && r.end_tick.is_none_or(|e| tick <= e + 64 * 3))
+    }
+
+    /// Team of `slot` in the round live at `tick`, from that round's roster.
+    pub fn team_at(&self, slot: Slot, tick: u32) -> Option<Team> {
+        self.round_at(tick)?
+            .roster
+            .iter()
+            .find(|e| e.slot == slot)
+            .map(|e| e.team)
     }
 
     /// Resolve a player by exact steamid or case-insensitive name substring.

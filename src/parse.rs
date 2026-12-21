@@ -73,6 +73,8 @@ struct Collector {
     rounds: Vec<Round>,
     warmup: bool,
     match_started: bool,
+    /// Team and alive flag per slot, refreshed every tick.
+    live_players: BTreeMap<Slot, (Team, bool)>,
     total_rounds_played: i64,
 }
 
@@ -138,6 +140,15 @@ impl Collector {
             let steamid = prop_u64(ctrl, "m_steamID").unwrap_or(0);
             let name = prop_string(ctrl, "m_iszPlayerName").unwrap_or_default();
             let team = prop_u64(ctrl, "m_iTeamNum").and_then(Team::from_num);
+            let alive = prop_bool(ctrl, "m_bPawnIsAlive").unwrap_or(false);
+            match team {
+                Some(t @ (Team::T | Team::Ct)) => {
+                    self.live_players.insert(slot, (t, alive));
+                }
+                _ => {
+                    self.live_players.remove(&slot);
+                }
+            }
             if matches!(team, Some(Team::T | Team::Ct)) && (steamid != 0 || !name.is_empty()) {
                 let entry = self.players.entry(slot).or_insert_with(|| PlayerInfo {
                     slot,
@@ -151,7 +162,7 @@ impl Collector {
                 }
             }
 
-            if !prop_bool(ctrl, "m_bPawnIsAlive").unwrap_or(false) {
+            if !alive {
                 continue;
             }
             let Some(handle) = prop_u64(ctrl, "m_hPlayerPawn") else {
@@ -239,10 +250,18 @@ impl Collector {
                 if !self.live() {
                     return Ok(());
                 }
+                let roster = self
+                    .live_players
+                    .iter()
+                    .filter(|(_, (_, alive))| *alive)
+                    .map(|(&slot, &(team, _))| RosterEntry { slot, team })
+                    .collect();
                 self.rounds.push(Round {
                     number: (self.total_rounds_played + 1).max(1) as u32,
                     live_tick: tick,
                     end_tick: None,
+                    winner: None,
+                    roster,
                 });
             }
             "round_end" => {
@@ -250,6 +269,7 @@ impl Collector {
                     && r.end_tick.is_none()
                 {
                     r.end_tick = Some(tick);
+                    r.winner = ev_i64(ev, "winner").and_then(|n| Team::from_num(n as u64));
                 }
             }
             _ => {}
