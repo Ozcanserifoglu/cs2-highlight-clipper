@@ -24,7 +24,8 @@ export default function Privacy() {
               <a href={REPO_URL}>source code</a> is public if you want to check.
             </p>
             <p>
-              This website sets no cookies, has no analytics and loads nothing from other sites.
+              This website uses Google Analytics, loaded through Google Tag Manager, to count visits and see where
+              visitors come from. Google sets cookies for that. The app itself sends nothing to Google.
             </p>
           </div>
         </div>
