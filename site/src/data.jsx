@@ -68,7 +68,7 @@ export const steps = [
   },
   {
     title: "Press Record",
-    text: "The app opens the demo in CS2, jumps to each moment, switches to the right player and records the screen while it plays.",
+    text: "The app starts its own CS2, plays the demo, switches to the right player at each moment and records the screen. It closes the game when the last clip is done.",
   },
   {
     title: "Post it",
@@ -143,11 +143,17 @@ export const faq = [
   {
     q: "Can this get me VAC banned?",
     a: (
-      <p>
-        CS Clipper does not run during your matches and never reads or changes the game's memory. It works with demo files
-        after the match. To record, it plays a demo in CS2 and sends console commands over the port that the{" "}
-        <code>-netconport</code> launch option opens, the same commands you could type yourself.
-      </p>
+      <>
+        <p>
+          CS Clipper does not run during your matches and never reads or changes the game's memory or files. It works with demo
+          files after the match.
+        </p>
+        <p>
+          To record, it starts its own copy of CS2 in insecure mode, which turns VAC off for that one session, plays the demo
+          and closes the game again. Your launch options stay as they were, so the next time you start CS2 to play, VAC is on
+          as usual.
+        </p>
+      </>
     ),
   },
   {
@@ -155,12 +161,16 @@ export const faq = [
     a: (
       <>
         <p>
-          Only CS2 with the launch option <code>-netconport 2121</code>, running in fullscreen windowed or windowed mode on your
-          main monitor. CS2 has to stay on screen while the app records, though you do not have to watch.
+          Just CS2 and Steam. There is nothing to set up in Steam: the app starts CS2 for you when you press Record and closes
+          it afterwards. Close CS2 first if it is already open, because a second copy cannot start.
         </p>
         <p>
-          There is nothing else to install. The first time you record, the app downloads ffmpeg (about 200 MB), checks it
-          against its published checksum and keeps it in the app folder. Recordings have no sound yet.
+          Keep CS2 in fullscreen windowed or windowed mode on your main monitor, since that is the screen the app records. You do
+          not have to watch.
+        </p>
+        <p>
+          The first time you record, the app downloads ffmpeg (about 200 MB), checks it against its published checksum and keeps
+          it in the app folder. Recordings have no sound yet.
         </p>
       </>
     ),
