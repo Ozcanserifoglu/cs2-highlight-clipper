@@ -333,7 +333,8 @@ impl MatchesView {
             "Match history auth code",
             &mut self.account.auth_code,
             true,
-            "Steam Support > CS2 > Manage my match history > create an authentication code.",
+            "On Steam Support, pick Counter-Strike 2, then match history, and create the code. \
+             The same page shows your latest share code.",
         );
         field(
             ui,

@@ -586,6 +586,40 @@ mod tests {
         assert_eq!(import_file(&mut ctx, &junk).unwrap().status, Status::Failed);
     }
 
+    /// The public Mirage demo, if scripts/fetch-test-demo.sh has been run.
+    fn test_demo() -> Option<Vec<u8>> {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("demos/test_demo.dem");
+        if let Ok(b) = std::fs::read(&p) {
+            return Some(b);
+        }
+        assert!(
+            std::env::var_os("CS2CLIP_REQUIRE_DEMO").is_none(),
+            "test demo missing"
+        );
+        eprintln!("skipping: demos/test_demo.dem not found");
+        None
+    }
+
+    #[test]
+    fn full_run_analyses_a_real_demo() {
+        let Some(demo) = test_demo() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        account(dir.path());
+        let http = FakeHttp::new(vec![next(NEW), latest(), (200, demo)]);
+        let (r, _) = run(dir.path(), &http, &FakeGc(match_list(99, Some(URL), 24)));
+        let r = r.unwrap();
+        assert_eq!((r.downloaded, r.analyzed), (1, 1), "{r:?}");
+        let lib = Library::load(dir.path()).unwrap();
+        let e = lib.get(NEW).unwrap();
+        assert_eq!(e.status, Status::Analyzed);
+        let s = e.summary.as_ref().unwrap();
+        // The account's SteamID is not in this demo, so everyone counts.
+        assert_eq!(s.player, None);
+        assert!(s.moments >= 10, "{s:?}");
+        let json = std::fs::read_to_string(s.moments_file.as_ref().unwrap()).unwrap();
+        assert!(json.trim_start().starts_with('['));
+    }
+
     #[test]
     fn names() {
         assert_eq!(plain_demo_name("a.dem.gz"), "a.dem");

@@ -2,6 +2,8 @@
 
 Finds the moments worth clipping in a Counter-Strike 2 demo: clutches, multikills and good peeks. Each one gets a score from 0 to 100, all three kinds share one ranked list, and every moment comes with a recording plan. The plan films it from the killer's eyes, and from the victim's eyes too when the shot was good enough to watch twice.
 
+It can also fetch the demos for you. Your new matchmaking and Premier matches are found through Steam and downloaded as soon as Valve has them, and FACEIT demos are picked up from your Downloads folder once you press Watch Demo.
+
 It is written in Rust and ships as two programs: `cs2clip-gui`, a desktop app, and `cs2clip`, a command line tool. Both read the same demos and the same settings file.
 
 ![cs2clip-gui with the public Mirage test demo open](docs/screenshot.png)
@@ -10,15 +12,15 @@ It is written in Rust and ships as two programs: `cs2clip-gui`, a desktop app, a
 
 | Part | State |
 |---|---|
-| Reading `.dem`, `.dem.gz` and `.dem.bz2` | Works. Positions, view angles and the spotted mask match demoparser2 on 2986 samples with zero difference |
+| Reading `.dem`, `.dem.gz`, `.dem.zst` and `.dem.bz2` | Works. Positions, view angles and the spotted mask match demoparser2 on 2986 samples with zero difference |
 | Finding and scoring peeks | Works, covered by unit tests and one real demo |
 | Clutches (1v1 to 1v5) and multikills | Works on the same tests and demo. Round winners come from the demo's `round_end` event |
 | Desktop app | Works on Linux. Builds on Windows in CI; nobody has clicked through it there yet |
 | Recording plan (ticks, POVs, CS2 console commands, ffmpeg) | Works. The console commands have not been tried in the game |
 | Sending commands to CS2 (`-netconport`) | Draft |
 | OBS control | Not written. Start and stop recording by hand or with a hotkey |
-| Downloading Valve demos | Share codes decode. The Steam Web API and Game Coordinator steps are still to do |
-| FACEIT | FACEIT has closed its download API. Download demos from the match room and open them |
+| Downloading Valve demos | Written and tested with canned Steam replies. Not yet run against a real Steam client |
+| FACEIT | FACEIT has closed its download API. The app watches your Downloads folder and imports each demo you download from the match room |
 
 ## Install
 
@@ -44,6 +46,36 @@ Tick the moments you want (or press **Tick top 5**) and press **Save plan** to w
 
 Set **Demo path on the PC that runs CS2** when you analyse a demo on one machine and record on another. The `playdemo` command uses that path.
 
+## Downloading your matches
+
+Valve keeps matchmaking and Premier demos for about a month. To have them downloaded for you, give the app five things once. Open **My matches** in the app and fill in the form, or run `cs2clip account set`, which asks for each one and hides the secret ones while you type.
+
+1. A Steam Web API key. Make one at <https://steamcommunity.com/dev/apikey> while signed in to Steam. It asks for a domain name; any name works.
+2. Your SteamID64, the 17 digit number that starts with 7656119. Your Steam account details page shows it.
+3. A match history authentication code. Make it on Steam Support: pick Counter-Strike 2, then the match history option, and create the code. You can revoke it on the same page at any time.
+4. The share code of one recent match, `CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx`. The same Steam Support page shows the code of your latest match. The app only looks for matches after this one, and moves the code forward as it goes.
+5. boiler-writter, a small open source program (MIT) by the author of CS Demo Manager. Download it from <https://github.com/akiver/boiler-writter/releases>, unzip it anywhere and point the app at the program. Keep the other files from the zip next to it.
+
+Then press **Check for new matches**, or run `cs2clip fetch`. For each new match, the app asks Steam for the share code, asks boiler-writter for the demo link, downloads and unpacks the demo, and ranks its moments. The demos land in a `demos` folder next to `account.toml` unless you pick another one.
+
+Steam has to be open and signed in on the same PC, because the demo link only comes from Valve's Game Coordinator, which talks to the Steam client. You do not give the app your Steam password, and it needs no second Steam account.
+
+A match played a few minutes ago may not have a demo link yet. It stays in the list as waiting and the next check tries again. After 31 days it shows as expired.
+
+### FACEIT and other sites
+
+FACEIT has closed its download API to new apps, so the app cannot fetch FACEIT demos by itself. Switch on **Pick up new demos from the watched folder** in the app (or run `cs2clip watch`), then press Watch Demo in the FACEIT match room. When the download finishes, the demo is unpacked into your demos folder, analysed, and listed under My matches. Any site works the same way, as long as the file is a `.dem`, `.dem.gz`, `.dem.zst` or `.dem.bz2`.
+
+Demos that were already in the folder are left alone. **Import demos already there** (or `cs2clip watch --existing --once`) takes them too.
+
+### Where things are kept
+
+`account.toml` and `library.json` live in the app folder: `%APPDATA%\cs2clip` on Windows, `~/Library/Application Support/cs2clip` on macOS, `~/.config/cs2clip` on Linux. Set `CS2CLIP_HOME`, or pass `--home` to `cs2clip`, to use another folder.
+
+`account.toml` holds your API key and authentication code. Treat it like a password: do not share it or commit it anywhere. On Linux and macOS only your user can read it. The app never prints the key or the code, and they are taken out of error messages.
+
+Each analysed demo gets a `<name>.moments.json` next to it with the full ranked list. **Open** in the app shows it with the player from `account.toml` already picked.
+
 ## The command line
 
 ```
@@ -54,6 +86,12 @@ cs2clip analyze match.dem --all --json out.json   # every gun kill, also as JSON
 cs2clip plan match.dem -p YourName -n 5 -o plan.json --demo-path-on-pc "C:\demos\match.dem"
 cs2clip record plan.json --dry-run                # print what would go to CS2
 cs2clip sharecode CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx
+cs2clip account set                               # Steam details for downloads (asks for each)
+cs2clip account                                   # what is set, secrets hidden
+cs2clip fetch                                     # download and analyse new Valve matches
+cs2clip watch                                     # import demos that land in Downloads
+cs2clip watch --steam-every 15                    # same, and check Steam every 15 minutes
+cs2clip library                                   # everything fetched or imported so far
 cs2clip config > clipper.toml                     # default settings, ready to edit
 cs2clip --config clipper.toml analyze match.dem
 ```
@@ -142,9 +180,9 @@ For each moment the plan gives the tick to jump to, whose eyes to watch, how lon
 
 `cs2clip record` sends those commands over TCP when CS2 runs with the launch option `-netconport 2121`. This has not been tried against the current game. The default commands are `playdemo`, `demo_gototick`, `spec_mode`, `spec_player`, `demo_resume` and `demo_pause`, and the `[record]` section of `clipper.toml` can replace any of them.
 
-## Getting demos
+## Where demos come from
 
-[docs/demo-sources.md](docs/demo-sources.md) covers where demos come from, what each source needs and what can be automated.
+[docs/demo-sources.md](docs/demo-sources.md) covers each source, what it needs and what can be automated, with links.
 
 ## Tests
 
@@ -155,12 +193,15 @@ cargo test                       # now also runs the end to end test on that dem
 python scripts/validate_against_demoparser2.py demos/test_demo.dem   # compare the parser with demoparser2
 ```
 
-The UI tests click through the app via its accessibility tree, so they need no screen or GPU. Demo files are in `.gitignore` and never go into the repository.
+The UI tests click through the app via its accessibility tree, so they need no screen or GPU. The download tests serve canned Steam and Game Coordinator replies, so they need no network and no Steam account. Demo files are in `.gitignore` and never go into the repository.
 
 CI (`.github/workflows/ci.yml`) runs rustfmt, clippy with warnings as errors and every test on Linux with the Mirage demo cached, checks that the command line tool builds without the app, and builds and tests on Windows.
 
 ## Not checked yet
 
+- A real run of the download flow. Every step after boiler-writter is tested on canned replies, but boiler-writter itself and a real Steam answer have not been tried. Neither has running it while CS2 is open.
+- The demo link format and its host. The app accepts any `http` or `https` link that Valve's reply carries.
+- How boiler-writter reports errors. The app shows its exit status and last line of output.
 - Whether `spec_player` and `-netconport` still work in today's CS2.
 - How far the `spotted` flag lags behind real sight. The 120 ms floor is a guess from one demo.
 - The app on Windows and macOS. It builds on Windows in CI, but nobody has used it there.
@@ -175,7 +216,8 @@ src/model.rs      Timeline: players, tick samples, kills, shots, rounds
 src/detect/       peeks, multikills and clutches, and their scores; reads only the Timeline, tested on fake data
 src/plan.rs       moments to recording plan, console commands, ffmpeg
 src/record.rs     sends commands to the CS2 console (draft)
-src/download.rs   share codes, Steam Web API replies, demo folder (draft)
+src/download.rs   share codes and Steam Web API replies
+src/fetch/        account.toml, library.json, Steam scan, boiler-writter, download, unpacking, folder watch
 src/config.rs     clipper.toml
 src/main.rs       cs2clip
 src/gui/          cs2clip-gui (egui)

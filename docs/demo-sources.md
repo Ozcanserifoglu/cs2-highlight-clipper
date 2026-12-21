@@ -91,14 +91,15 @@ The half manual flow: list recent FACEIT matches with the Data API, the player p
 - **jakoch/csgo-cli**: from the CS:GO era. It makes share codes and uploads them to csstats.gg, and downloads no demos.
 - **CS Demo Manager** (akiver): downloads Valve demos on its own while it sits in the tray with Steam running. If you want automatic downloads today, before cs2clip has them, this is the quickest way.
 
-## 4. Planned download flow in cs2clip
+## 4. The download flow in cs2clip
 
-1. Ask `GetNextMatchSharingCode` for new share codes, with the Web API key, authentication code and starting code from `clipper.toml`.
-2. Decode each code into `matchId/outcomeId/token` and call boiler-writter with them (Steam must be running).
-3. Read the `roundstatsall[last].map` address from its output, download the `.dem.bz2` and analyse it.
-4. For FACEIT, watch the Downloads folder.
+1. `GetNextMatchSharingCode` with the Web API key, SteamID64, authentication code and the last known code from `account.toml`. Each answer gives the next code; the run stops at `n/a`, an error, or 20 new codes.
+2. Each code decodes into `matchId/outcomeId/token`, and boiler-writter gets those three (Steam must be running and signed in).
+3. The demo address is read from `roundstatsall[last].map` in boiler-writter's `CMsgGCCStrike15_v2_MatchList` file. The `.dem.bz2` is downloaded, unpacked on the fly and analysed.
+4. A match whose demo link is missing stays in the library as waiting and is tried again on the next run. After 31 days it counts as expired.
+5. For FACEIT, the app watches a folder (Downloads by default) and imports any `.dem`, `.dem.gz`, `.dem.zst` or `.dem.bz2` once it stops growing.
 
-Steps 1 and 3 are not written yet; `src/download.rs` has the URL building, the reply handling and the boiler-writter arguments.
+The code is in `src/fetch/`. Steps 1, 3, 4 and 5 are covered by tests with canned replies. Step 2 needs a real Steam client and has not run yet.
 
 ## Open questions
 
