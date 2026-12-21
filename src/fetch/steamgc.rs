@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use source2_demo::proto::{CMsgGccStrike15V2MatchListRequestFullGameInfo, Message};
+use source2_demo::proto::{
+    CMsgGccStrike15V2MatchListRequestFullGameInfo,
+    CMsgGccStrike15V2MatchListRequestRecentUserGames, Message,
+};
 
 use crate::download::MatchInfo;
 use crate::fetch::gc::MatchLookup;
@@ -26,6 +29,9 @@ pub const MSG_CLIENT_HELLO: u32 = 4006;
 /// `k_EMsgGCCStrike15_v2_MatchList` and `..._MatchListRequestFullGameInfo`.
 pub const MSG_MATCH_LIST: u32 = 9139;
 pub const MSG_MATCH_LIST_REQUEST: u32 = 9147;
+/// `k_EMsgGCCStrike15_v2_MatchListRequestRecentUserGames`: the player's
+/// latest matches, as the game's Your Matches tab shows them.
+pub const MSG_RECENT_REQUEST: u32 = 9141;
 const PROTOBUF_FLAG: u32 = 0x8000_0000;
 
 /// A GC message as `ISteamGameCoordinator` takes it: the message type with
@@ -67,6 +73,15 @@ pub fn match_request_body(m: &MatchInfo) -> Vec<u8> {
     .encode_to_vec()
 }
 
+/// Ask for the recent matches of `accountid` (the low 32 bits of the
+/// SteamID64).
+pub fn recent_request_body(accountid: u32) -> Vec<u8> {
+    CMsgGccStrike15V2MatchListRequestRecentUserGames {
+        accountid: Some(accountid),
+    }
+    .encode_to_vec()
+}
+
 /// The two calls we need from `ISteamGameCoordinator`.
 pub trait Transport {
     fn send(&mut self, ty: u32, data: &[u8]) -> Result<()>;
@@ -77,6 +92,11 @@ pub trait Transport {
 /// Say hello until the Game Coordinator welcomes us, ask for the match and
 /// return the body of its `MatchList` reply.
 pub fn request_match(t: &mut dyn Transport, m: &MatchInfo, timeout: Duration) -> Result<Vec<u8>> {
+    request(t, MSG_MATCH_LIST_REQUEST, &match_request_body(m), timeout)
+}
+
+/// Say hello, send `msg` with `body` and return the `MatchList` reply.
+pub fn request(t: &mut dyn Transport, msg: u32, body: &[u8], timeout: Duration) -> Result<Vec<u8>> {
     let start = Instant::now();
     let mut welcomed = false;
     let mut last_send: Option<Instant> = None;
@@ -84,7 +104,7 @@ pub fn request_match(t: &mut dyn Transport, m: &MatchInfo, timeout: Duration) ->
         let resend = last_send.is_none_or(|at| at.elapsed() >= Duration::from_secs(3));
         if resend {
             let (ty, data) = if welcomed {
-                frame(MSG_MATCH_LIST_REQUEST, &match_request_body(m))
+                frame(msg, body)
             } else {
                 frame(MSG_CLIENT_HELLO, &hello_body())
             };
@@ -134,6 +154,10 @@ impl InAppGc {
 }
 
 impl MatchLookup for InAppGc {
+    fn recent(&self, accountid: u32) -> Result<Vec<u8>> {
+        self.recent_list(accountid)
+    }
+
     fn lookup(&self, m: &MatchInfo) -> Result<Vec<u8>> {
         if !cfg!(windows) {
             bail!("asking Steam for demo links works on Windows only for now");
@@ -152,6 +176,52 @@ impl MatchLookup for InAppGc {
             self.timeout,
             &out_file,
         )
+    }
+}
+
+impl InAppGc {
+    fn recent_list(&self, accountid: u32) -> Result<Vec<u8>> {
+        if !cfg!(windows) {
+            bail!("asking Steam for recent matches works on Windows only for now");
+        }
+        let dir = crate::fetch::app_dir().join("steam");
+        prepare_dir(&dir)?;
+        let out = tempfile::tempdir().context("making a temp folder")?;
+        let out_file = out.path().join("recent.bin");
+        let args = vec![
+            "gc-recent".to_string(),
+            out_file.display().to_string(),
+            accountid.to_string(),
+        ];
+        crate::fetch::gc::run_child(
+            &self.exe,
+            &args,
+            &dir,
+            &[("SteamAppId", "730"), ("SteamGameId", "730")],
+            self.timeout,
+            &out_file,
+        )
+    }
+}
+
+/// The child's side of [`InAppGc::recent`].
+pub fn recent_in_this_process(accountid: u32, out: &Path, timeout: Duration) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let mut client = native::SteamGc::open(Path::new(native::DLL_NAME))?;
+        let body = request(
+            &mut client,
+            MSG_RECENT_REQUEST,
+            &recent_request_body(accountid),
+            timeout,
+        )?;
+        std::fs::write(out, body).with_context(|| format!("writing {}", out.display()))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (accountid, out, timeout);
+        bail!("asking Steam for recent matches works on Windows only for now")
     }
 }
 

@@ -228,6 +228,10 @@ enum Cmd {
         outcome_id: u64,
         token: u16,
     },
+    /// Used by `fetch`: ask the Game Coordinator for the player's recent
+    /// matches and write the reply to a file.
+    #[command(hide = true)]
+    GcRecent { out: PathBuf, accountid: u32 },
     /// Print the default settings as TOML.
     Config,
 }
@@ -592,6 +596,13 @@ pub fn run() -> Result<ExitCode> {
             print_library(&Library::load(&home)?);
         }
         Cmd::Update { check } => return self_update(check),
+        Cmd::GcRecent { out, accountid } => {
+            cs2_clipper::fetch::steamgc::recent_in_this_process(
+                accountid,
+                &out,
+                Duration::from_secs(50),
+            )?;
+        }
         Cmd::GcLookup {
             out,
             match_id,

@@ -4,14 +4,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::config::Settings;
 use crate::detect::find_moments;
 use crate::download::decode_share_code;
 use crate::fetch::account::Account;
 use crate::fetch::account::steam_relay;
-use crate::fetch::gc::{MatchLookup, demo_file_name, find_replay};
+use crate::fetch::gc::{MatchLookup, demo_file_name, find_replay, newest_share_code};
 use crate::fetch::library::{Entry, Library, Source, Status, Summary};
 use crate::fetch::net::{Http, read_text};
 use crate::fetch::steam::{ScanRequest, ScanStop, scan_new_codes};
@@ -149,9 +149,34 @@ pub fn check_steam(ctx: &mut Ctx) -> Result<Report> {
     }
     let steamid = account.steamid64()?;
     let relay = steam_relay();
+    let mut lib = Library::load(ctx.dir)?;
+    if account.last_share_code.trim().is_empty() {
+        (ctx.log)("Asking Steam for your latest match");
+        let accountid = (steamid & 0xffff_ffff) as u32;
+        let code = ctx
+            .gc
+            .recent(accountid)
+            .and_then(|b| newest_share_code(&b))
+            .context(
+                "Steam could not list your recent matches. Paste the share code of one recent \
+                 match instead",
+            )?
+            .ok_or_else(|| {
+                anyhow!(
+                    "Steam lists no recent match for this account yet. Play one, or paste the \
+                     share code of a recent match"
+                )
+            })?;
+        let mut e = Entry::new(code.clone(), Source::Valve, now_secs());
+        e.share_code = Some(code.clone());
+        e.match_id = decode_share_code(&code).ok().map(|m| m.match_id);
+        lib.add(e);
+        lib.save(ctx.dir)?;
+        account.last_share_code = code;
+        account.save(ctx.dir)?;
+    }
     decode_share_code(&account.last_share_code)
         .context("the last share code does not look like CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx")?;
-    let mut lib = Library::load(ctx.dir)?;
     let mut report = Report::default();
 
     (ctx.log)("Asking Steam for new matches");
@@ -487,6 +512,43 @@ mod tests {
 
         let all = lines.join("\n");
         assert!(!all.contains("SECRETKEY123") && !all.contains("AAAA-BBBBB-CCCC"));
+    }
+
+    /// Answers the recent matches question with a list whose newest match
+    /// is the `START` share code.
+    struct RecentGc(Vec<u8>);
+    impl MatchLookup for RecentGc {
+        fn lookup(&self, _m: &crate::download::MatchInfo) -> Result<Vec<u8>> {
+            Ok(match_list(99, None, 3))
+        }
+        fn recent(&self, accountid: u32) -> Result<Vec<u8>> {
+            assert_eq!(accountid, (76561198000000001u64 & 0xffff_ffff) as u32);
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn empty_share_code_comes_from_recent_matches() {
+        use source2_demo::proto::{CMsgGccStrike15V2MatchList, Message};
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = account(dir.path());
+        a.last_share_code.clear();
+        a.save(dir.path()).unwrap();
+        let start = decode_share_code(START).unwrap();
+        let mut list =
+            CMsgGccStrike15V2MatchList::decode(&match_list(start.match_id, None, 3)[..]).unwrap();
+        let m = &mut list.matches[0];
+        m.roundstatsall.last_mut().unwrap().reservationid = Some(start.outcome_id);
+        m.watchablematchinfo.as_mut().unwrap().tv_port = Some(u32::from(start.token));
+        let gc = RecentGc(list.encode_to_vec());
+        let http = FakeHttp::new(vec![latest()]);
+        let (r, lines) = run(dir.path(), &http, &gc);
+        r.unwrap();
+        assert_eq!(Account::load(dir.path()).unwrap().last_share_code, START);
+        // The newest match itself is in the library, waiting for its demo.
+        assert!(Library::load(dir.path()).unwrap().get(START).is_some());
+        assert!(http.urls.lock().unwrap()[0].contains("knowncode=CSGO-GADqf"));
+        assert!(lines.iter().any(|l| l.contains("latest match")));
     }
 
     #[test]

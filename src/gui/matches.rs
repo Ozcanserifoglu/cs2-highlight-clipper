@@ -500,7 +500,8 @@ impl MatchesView {
             relay || !a.steam_api_key.trim().is_empty(),
             !a.steamid.trim().is_empty(),
             !a.auth_code.trim().is_empty(),
-            !a.last_share_code.trim().is_empty(),
+            // Optional: the first check asks Steam for the latest match.
+            true,
         ];
         let n_done = done.iter().filter(|d| **d).count();
         ui.horizontal(|ui| {
@@ -576,8 +577,8 @@ impl MatchesView {
             "Last share code",
             &mut self.account.last_share_code,
             false,
-            "Share code of one of your recent matches (CSGO-xxxxx-...). The app moves it \
-             forward on its own.",
+            "Optional. Leave it empty and the first check asks Steam for your latest match. \
+             The app moves it forward on its own.",
         );
 
         ui.add_space(6.0);

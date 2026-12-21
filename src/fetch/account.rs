@@ -173,9 +173,8 @@ impl Account {
         if self.auth_code.trim().is_empty() {
             out.push("match history auth code");
         }
-        if self.last_share_code.trim().is_empty() {
-            out.push("share code of a recent match");
-        }
+        // The last share code may stay empty: the first check asks Steam
+        // for the newest match instead.
         out
     }
 
@@ -277,7 +276,7 @@ mod tests {
     fn missing_file_is_empty_account() {
         let dir = tempfile::tempdir().unwrap();
         let a = Account::load(dir.path()).unwrap();
-        assert_eq!(a.missing_for_steam().len(), 4);
+        assert_eq!(a.missing_for_steam().len(), 3);
     }
 
     #[test]

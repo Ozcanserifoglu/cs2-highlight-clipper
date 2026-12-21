@@ -19,6 +19,12 @@ use crate::download::MatchInfo;
 /// for one match.
 pub trait MatchLookup: Send + Sync {
     fn lookup(&self, m: &MatchInfo) -> Result<Vec<u8>>;
+
+    /// The raw `MatchList` of the player's recent matches.
+    fn recent(&self, accountid: u32) -> Result<Vec<u8>> {
+        let _ = accountid;
+        bail!("this Steam connection cannot list recent matches")
+    }
 }
 
 /// What the Game Coordinator told us about one match.
@@ -63,6 +69,35 @@ pub fn parse_match_list(bytes: &[u8]) -> Result<Option<Replay>> {
         played_at: m.matchtime.map(u64::from),
         map,
     }))
+}
+
+/// The share code of the newest match in a `MatchList` reply, built from
+/// the match id, the reservation id of its last round and the TV port, the
+/// three numbers a share code holds. None when the list is empty.
+pub fn newest_share_code(bytes: &[u8]) -> Result<Option<String>> {
+    let list =
+        CMsgGccStrike15V2MatchList::decode(bytes).context("Steam did not return a match list")?;
+    let newest = list
+        .matches
+        .iter()
+        .filter(|m| m.matchid.is_some())
+        .max_by_key(|m| (m.matchtime.unwrap_or(0), m.matchid.unwrap_or(0)));
+    let Some(m) = newest else { return Ok(None) };
+    let outcome = m
+        .roundstatsall
+        .iter()
+        .rev()
+        .find_map(|r| r.reservationid)
+        .or_else(|| m.roundstats_legacy.as_ref().and_then(|r| r.reservationid));
+    let token = m.watchablematchinfo.as_ref().and_then(|w| w.tv_port);
+    let (Some(outcome_id), Some(token)) = (outcome, token) else {
+        return Ok(None);
+    };
+    Ok(Some(crate::download::encode_share_code(&MatchInfo {
+        match_id: m.matchid.unwrap_or(0),
+        outcome_id,
+        token: token as u16,
+    })))
 }
 
 /// Run `exe args` in `cwd` with extra `envs`, wait up to `timeout`, and
@@ -217,6 +252,28 @@ pub(crate) mod tests {
         fn lookup(&self, _m: &MatchInfo) -> Result<Vec<u8>> {
             Ok(self.0.clone())
         }
+    }
+
+    #[test]
+    fn newest_match_becomes_a_share_code() {
+        let code = "CSGO-GADqf-jjyJ8-cSP2r-smZRo-TO2xK";
+        let want = crate::download::decode_share_code(code).unwrap();
+        let mut list = CMsgGccStrike15V2MatchList::decode(&match_list(1, None, 3)[..]).unwrap();
+        let mut newest = list.matches[0].clone();
+        newest.matchid = Some(want.match_id);
+        newest.matchtime = newest.matchtime.map(|t| t + 100);
+        newest.roundstatsall.last_mut().unwrap().reservationid = Some(want.outcome_id);
+        newest.watchablematchinfo.as_mut().unwrap().tv_port = Some(u32::from(want.token));
+        list.matches[0].watchablematchinfo.as_mut().unwrap().tv_port = Some(7);
+        list.matches.push(newest);
+        assert_eq!(
+            newest_share_code(&list.encode_to_vec()).unwrap().as_deref(),
+            Some(code)
+        );
+        // Without a TV port there is no code to build.
+        assert_eq!(newest_share_code(&match_list(1, None, 3)).unwrap(), None);
+        let empty = CMsgGccStrike15V2MatchList::default().encode_to_vec();
+        assert_eq!(newest_share_code(&empty).unwrap(), None);
     }
 
     const URL: &str = "http://replay183.valve.net/730/003746219548212478145_1283946410.dem.bz2";
