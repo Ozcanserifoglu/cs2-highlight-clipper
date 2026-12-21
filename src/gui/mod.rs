@@ -3,6 +3,7 @@
 //! `cs2clip [demo] [--config clipper.toml]`
 
 mod app;
+mod clips;
 mod matches;
 mod theme;
 mod updater;

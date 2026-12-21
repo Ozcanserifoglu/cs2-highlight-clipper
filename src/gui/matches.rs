@@ -206,7 +206,14 @@ impl MatchesView {
         let a = self.account.clone();
         let settings = a.recording_settings(settings);
         self.start_rec(ctx, true, move |home, log| {
-            let out = a.clips_dir(home);
+            // Each recording gets its own folder, so My clips can tell runs
+            // apart and a new run never replaces an older one's list.
+            let demo = plans.first().map(|p| p.demo.as_str()).unwrap_or("clips");
+            let out = cs2_clipper::clips::run_folder(
+                &a.clips_dir(home),
+                demo,
+                std::time::SystemTime::now(),
+            );
             record_and_finish(
                 &plans,
                 montage,
@@ -217,7 +224,7 @@ impl MatchesView {
                 None,
                 log,
             )
-            .map(|made| format!("Made {} videos in {}", made.len(), out.display()))
+            .map(|made| format!("Made {} videos. They are on My clips.", made.len()))
             .map_err(|e| format!("{e:#}"))
         });
     }
@@ -264,7 +271,11 @@ impl MatchesView {
         self.start_rec(ctx, true, move |home, log| {
             log("Reading the demos for the montage");
             let m = best::montage(&picks, &settings).map_err(|e| format!("{e:#}"))?;
-            let out = a.clips_dir(home);
+            let out = cs2_clipper::clips::run_folder(
+                &a.clips_dir(home),
+                "best",
+                std::time::SystemTime::now(),
+            );
             record_and_finish(
                 &m.plans,
                 true,
@@ -275,7 +286,7 @@ impl MatchesView {
                 None,
                 log,
             )
-            .map(|made| format!("Made {} videos in {}", made.len(), out.display()))
+            .map(|made| format!("Made {} videos. They are on My clips.", made.len()))
             .map_err(|e| format!("{e:#}"))
         });
     }

@@ -25,6 +25,8 @@ pub enum View {
     Highlights,
     /// Steam details, fetched demos and the watched folder.
     Matches,
+    /// The videos the app has made.
+    Clips,
 }
 
 /// Kinds with their own filter switch, in the order shown.
@@ -51,6 +53,7 @@ pub struct ClipperApp {
     pub view: View,
     pub updater: super::updater::Updater,
     pub matches: MatchesView,
+    pub clips: super::clips::ClipsView,
     /// Pick this player (SteamID64 or name) when the next demo opens.
     pub preferred_player: Option<String>,
     pub settings: Settings,
@@ -392,6 +395,14 @@ impl ClipperApp {
             )
             .show(ui, |ui| self.status_bar(ui));
 
+        if self.view == View::Clips {
+            let root = self.matches.account.clips_dir(&self.matches.home);
+            let home = self.matches.home.clone();
+            self.clips
+                .show(ui, &root, &home, &self.settings.finish.ffmpeg);
+            return;
+        }
+
         if self.view == View::Matches {
             if let Some(path) = self.matches.show(ui, &self.settings) {
                 let me = self.matches.account.steamid.trim().to_string();
@@ -465,8 +476,13 @@ impl ClipperApp {
         for (view, glyph, label) in [
             (View::Highlights, icon::FILM_STRIP, "Highlights"),
             (View::Matches, icon::CLOUD_ARROW_DOWN, "My matches"),
+            (View::Clips, icon::VIDEO, "My clips"),
         ] {
             if theme::nav_item(ui, glyph, label, self.view == view).clicked() {
+                if view == View::Clips {
+                    // Pick up videos made since the page was last open.
+                    self.clips.loaded_from = None;
+                }
                 self.view = view;
             }
         }
@@ -502,6 +518,13 @@ impl ClipperApp {
         self.update_banner(ui);
         self.install_banner(ui);
         ui.horizontal(|ui| match self.view {
+            View::Clips => {
+                theme::header(
+                    ui,
+                    "My clips",
+                    "The videos CS Clipper made, newest recording first",
+                );
+            }
             View::Matches => {
                 theme::header(
                     ui,
@@ -687,6 +710,7 @@ impl ClipperApp {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         if let Some(r) = self.matches.take_rec_result() {
             self.status = Some(r);
+            self.clips.loaded_from = None;
         }
         if self.matches.rec_busy() {
             ui.horizontal(|ui| {

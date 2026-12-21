@@ -83,6 +83,8 @@ Then open a demo, tick moments and press **Record**. Progress shows in the statu
 
 Before each view the app asks CS2 which tick the demo is on (`demo_info`) and waits until it gets there, so a slow first start of CS2 or a long jump through the demo does not cut a clip short. Everything sent to CS2 and printed back is kept in `cs2-console.log` in the videos folder.
 
+**My clips** in the sidebar lists every video the app has made, newest recording first, with a preview frame. Each recording run has its own folder named after the demo and the time (`match730_..._2026-12-21_22-54`). **Play** opens a video in your usual player, **Show in folder** selects it in Explorer, and **Delete clip** removes a moment's videos and raw views after a second press.
+
 **On screen in clips** sets what CS2 draws over the game: **Kill feed only** (the default) hides the HUD and the X-ray outlines and keeps the crosshair and kill feed, **Nothing** hides those too, and **Full HUD** shows everything. The command line reads it from `hud = "kill_feed"`, `"hidden"` or `"full"` under `[capture]`.
 
 From the command line:

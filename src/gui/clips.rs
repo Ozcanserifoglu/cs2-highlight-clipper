@@ -1,0 +1,357 @@
+//! The My clips page: every video the app has made, grouped by recording,
+//! with a preview frame, Play, Show in folder and Delete.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use eframe::egui::{self, Align, Layout, RichText, ScrollArea};
+use egui_phosphor::regular as icon;
+
+use cs2_clipper::clips::{self, Folder, THUMB_H, THUMB_W, Video};
+use cs2_clipper::tools;
+
+use super::theme::{self, ACCENT, MUTED, RED};
+
+enum Thumb {
+    Loading,
+    Ready(egui::TextureHandle),
+    Missing,
+}
+
+/// Something the player asked to delete, waiting for "Delete" a second time.
+#[derive(Clone, PartialEq)]
+enum Doomed {
+    Clip(PathBuf, String),
+    Video(PathBuf),
+}
+
+#[derive(Default)]
+pub struct ClipsView {
+    pub folders: Vec<Folder>,
+    pub loaded_from: Option<PathBuf>,
+    thumbs: HashMap<PathBuf, Thumb>,
+    jobs: Option<Sender<PathBuf>>,
+    done: Option<Receiver<(PathBuf, Option<Vec<u8>>)>>,
+    doomed: Option<Doomed>,
+    pub message: Option<(String, bool)>,
+}
+
+impl ClipsView {
+    /// Read the videos folder again.
+    pub fn refresh(&mut self, root: &Path) {
+        self.folders = clips::scan(root);
+        self.loaded_from = Some(root.to_path_buf());
+        self.doomed = None;
+    }
+
+    fn start_thumbs(&mut self, ctx: &egui::Context, app_dir: &Path, ffmpeg_setting: &str) {
+        if self.jobs.is_some() {
+            return;
+        }
+        let (job_tx, job_rx) = channel::<PathBuf>();
+        let (done_tx, done_rx) = channel();
+        let app_dir = app_dir.to_path_buf();
+        let configured = ffmpeg_setting.to_string();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let ffmpeg = tools::find(&app_dir, &configured, None).map(|t| t.ffmpeg);
+            for video in job_rx {
+                let frame = ffmpeg
+                    .as_ref()
+                    .and_then(|f| clips::thumbnail(f, &video).ok());
+                if done_tx.send((video, frame)).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        self.jobs = Some(job_tx);
+        self.done = Some(done_rx);
+    }
+
+    fn take_thumbs(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.done else { return };
+        while let Ok((path, frame)) = rx.try_recv() {
+            let t = match frame {
+                Some(rgba) => Thumb::Ready(ctx.load_texture(
+                    path.to_string_lossy(),
+                    egui::ColorImage::from_rgba_unmultiplied([THUMB_W, THUMB_H], &rgba),
+                    egui::TextureOptions::LINEAR,
+                )),
+                None => Thumb::Missing,
+            };
+            self.thumbs.insert(path, t);
+        }
+    }
+
+    fn thumb(&mut self, ui: &mut egui::Ui, video: Option<&Video>, w: f32) {
+        let size = egui::vec2(w, w * THUMB_H as f32 / THUMB_W as f32);
+        let tex = video.and_then(|v| match self.thumbs.get(&v.path) {
+            Some(Thumb::Ready(t)) => Some(t.id()),
+            Some(_) => None,
+            None => {
+                if let Some(tx) = &self.jobs {
+                    let _ = tx.send(v.path.clone());
+                }
+                self.thumbs.insert(v.path.clone(), Thumb::Loading);
+                None
+            }
+        });
+        match tex {
+            Some(id) => {
+                ui.add(egui::Image::new((id, size)).corner_radius(8));
+            }
+            None => {
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                ui.painter().rect_filled(rect, 8, theme::BG);
+                let loading =
+                    video.is_some_and(|v| matches!(self.thumbs.get(&v.path), Some(Thumb::Loading)));
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    if loading {
+                        icon::HOURGLASS
+                    } else {
+                        icon::FILM_STRIP
+                    },
+                    egui::FontId::proportional(28.0),
+                    MUTED,
+                );
+            }
+        }
+    }
+
+    /// Draw the page. `root` is the videos folder.
+    pub fn show(&mut self, ui: &mut egui::Ui, root: &Path, app_dir: &Path, ffmpeg_setting: &str) {
+        let ctx = ui.ctx().clone();
+        if self.loaded_from.as_deref() != Some(root) {
+            self.refresh(root);
+        }
+        self.start_thumbs(&ctx, app_dir, ffmpeg_setting);
+        self.take_thumbs(&ctx);
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::same(16)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let n: usize = self.folders.iter().map(|f| f.video_count()).sum();
+                    ui.label(theme::head(
+                        match n {
+                            1 => "1 video".to_string(),
+                            n => format!("{n} videos"),
+                        },
+                        24.0,
+                    ));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .button(format!("{}  Open the videos folder", icon::FOLDER_OPEN))
+                            .clicked()
+                            && let Err(e) = super::matches::open_folder(root)
+                        {
+                            self.message =
+                                Some((format!("Could not open the folder: {e:#}"), true));
+                        }
+                        if ui
+                            .button(format!("{}  Refresh", icon::ARROWS_CLOCKWISE))
+                            .clicked()
+                        {
+                            self.refresh(root);
+                        }
+                    });
+                });
+                if let Some((m, err)) = &self.message {
+                    ui.label(RichText::new(m).color(if *err { RED } else { MUTED }));
+                }
+                ui.add_space(8.0);
+                if self.folders.is_empty() {
+                    ui.add_space(40.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(icon::FILM_STRIP).size(40.0).color(ACCENT));
+                        ui.label(theme::head("No clips yet", 26.0));
+                        ui.label(
+                            RichText::new(
+                                "Tick moments on Highlights and press Record. The videos show \
+                                 up here.",
+                            )
+                            .color(MUTED),
+                        );
+                        ui.label(
+                            RichText::new(root.display().to_string())
+                                .small()
+                                .color(MUTED),
+                        );
+                    });
+                    return;
+                }
+                ScrollArea::vertical()
+                    .id_salt("clips")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let folders = self.folders.clone();
+                        for f in &folders {
+                            self.folder(ui, f);
+                            ui.add_space(14.0);
+                        }
+                    });
+            });
+    }
+
+    fn folder(&mut self, ui: &mut egui::Ui, f: &Folder) {
+        ui.horizontal(|ui| {
+            ui.label(theme::head(&f.name, 20.0));
+            ui.label(
+                RichText::new(format!(
+                    "{}  ·  {} videos",
+                    &clips::stamp(f.modified)[..10],
+                    f.video_count()
+                ))
+                .small()
+                .color(MUTED),
+            );
+        });
+        ui.add_space(4.0);
+        for c in &f.clips {
+            let doomed = Doomed::Clip(f.dir.clone(), c.id.clone());
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    self.thumb(ui, c.videos.first(), 192.0);
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            theme::score_badge(ui, c.score, egui::vec2(46.0, 30.0), 22.0);
+                            ui.label(theme::head(format!("{} · {}", c.attacker, c.title), 20.0));
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            for v in &c.videos {
+                                self.play_button(ui, v);
+                            }
+                            if c.videos.is_empty() {
+                                ui.label(
+                                    RichText::new("Not finished yet: only the raw views are here.")
+                                        .color(MUTED),
+                                );
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            let first = c.videos.first().map(|v| &v.path).or(c.views.first());
+                            if let Some(p) = first {
+                                self.show_in_folder_button(ui, p);
+                            }
+                            self.delete_button(ui, doomed.clone(), "Delete clip");
+                        });
+                    });
+                });
+            });
+            ui.add_space(6.0);
+        }
+        for v in &f.other {
+            let doomed = Doomed::Video(v.path.clone());
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    self.thumb(ui, Some(v), 192.0);
+                    ui.vertical(|ui| {
+                        ui.label(theme::head(v.kind, 20.0));
+                        ui.label(
+                            RichText::new(
+                                v.path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default(),
+                            )
+                            .small()
+                            .color(MUTED),
+                        );
+                        ui.horizontal(|ui| {
+                            self.play_button(ui, v);
+                            self.show_in_folder_button(ui, &v.path);
+                            self.delete_button(ui, doomed.clone(), "Delete video");
+                        });
+                    });
+                });
+            });
+            ui.add_space(6.0);
+        }
+    }
+
+    fn play_button(&mut self, ui: &mut egui::Ui, v: &Video) {
+        if ui
+            .button(format!("{}  {}", icon::PLAY, v.kind))
+            .on_hover_text(format!(
+                "Opens {} in your video player ({:.1} MB)",
+                v.path.display(),
+                v.bytes as f64 / 1e6
+            ))
+            .clicked()
+            && let Err(e) = open_file(&v.path)
+        {
+            self.message = Some((format!("Could not play it: {e:#}"), true));
+        }
+    }
+
+    fn show_in_folder_button(&mut self, ui: &mut egui::Ui, p: &Path) {
+        if ui
+            .button(format!("{}  Show in folder", icon::FOLDER_OPEN))
+            .clicked()
+            && let Err(e) = show_in_folder(p)
+        {
+            self.message = Some((format!("Could not open the folder: {e:#}"), true));
+        }
+    }
+
+    fn delete_button(&mut self, ui: &mut egui::Ui, what: Doomed, label: &str) {
+        if self.doomed.as_ref() == Some(&what) {
+            ui.label(RichText::new("Delete for good?").color(RED));
+            if ui
+                .add(egui::Button::new(RichText::new("Delete").color(RED)))
+                .clicked()
+            {
+                let result = match &what {
+                    Doomed::Clip(dir, id) => clips::delete_clip(dir, id),
+                    Doomed::Video(p) => clips::delete_video(p),
+                };
+                self.message = Some(match result {
+                    Ok(()) => ("Deleted.".into(), false),
+                    Err(e) => (format!("Could not delete: {e:#}"), true),
+                });
+                if let Some(root) = self.loaded_from.clone() {
+                    self.refresh(&root);
+                }
+            }
+            if ui.button("Keep").clicked() {
+                self.doomed = None;
+            }
+        } else if ui.button(format!("{}  {label}", icon::TRASH)).clicked() {
+            self.doomed = Some(what);
+        }
+    }
+}
+
+/// Open a file with its usual app (the video player for a video).
+pub fn open_file(p: &Path) -> anyhow::Result<()> {
+    let mut c = if cfg!(windows) {
+        tools::command("explorer")
+    } else if cfg!(target_os = "macos") {
+        tools::command("open")
+    } else {
+        tools::command("xdg-open")
+    };
+    c.arg(p).spawn()?;
+    Ok(())
+}
+
+/// Show `p` selected in Explorer (its folder elsewhere).
+pub fn show_in_folder(p: &Path) -> anyhow::Result<()> {
+    if cfg!(windows) {
+        tools::command("explorer")
+            .arg(format!("/select,{}", p.display()))
+            .spawn()?;
+        return Ok(());
+    }
+    super::matches::open_folder(p.parent().unwrap_or(Path::new(".")))
+}

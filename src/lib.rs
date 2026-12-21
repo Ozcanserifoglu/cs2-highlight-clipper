@@ -4,6 +4,7 @@
 pub mod auto;
 pub mod best;
 pub mod capture;
+pub mod clips;
 pub mod config;
 pub mod cs2;
 pub mod detect;

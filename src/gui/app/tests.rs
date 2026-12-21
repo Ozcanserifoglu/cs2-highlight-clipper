@@ -323,3 +323,55 @@ fn recording_errors_stay_in_the_recording_box() {
     assert_eq!(h.state().status.as_ref().map(|s| s.1), Some(true));
     assert_eq!(h.state().view, View::Matches);
 }
+
+#[test]
+fn clips_page_lists_and_deletes_clips() {
+    use cs2_clipper::detect::PovRole;
+    use cs2_clipper::finish::{Recorded, RecordedClip, RecordedPov};
+    let home = tempfile::tempdir().unwrap();
+    let run = home.path().join("clips").join("match_2026-12-21_20-00");
+    std::fs::create_dir_all(&run).unwrap();
+    Recorded {
+        clips: vec![RecordedClip {
+            id: "01_r3_ann_900".into(),
+            score: 88.0,
+            attacker: "ann".into(),
+            title: "3K · peek".into(),
+            tick_rate: 64.0,
+            povs: vec![RecordedPov {
+                role: PovRole::Killer,
+                name: "ann".into(),
+                file: "01_r3_ann_900_ann.mkv".into(),
+                goto_tick: 800,
+                has_audio: false,
+            }],
+        }],
+        montage: false,
+    }
+    .save(&run)
+    .unwrap();
+    for f in [
+        "01_r3_ann_900.mp4",
+        "01_r3_ann_900_vertical.mp4",
+        "01_r3_ann_900_ann.mkv",
+    ] {
+        std::fs::write(run.join(f), b"x").unwrap();
+    }
+    let mut h = harness(matches_app(home.path()));
+    h.run();
+    h.get_by_label("My clips").click();
+    h.run();
+    assert_eq!(h.state().view, View::Clips);
+    h.get_by_label("2 videos");
+    h.get_by_label("ann · 3K · peek");
+    h.get_by_label_contains("Vertical");
+    h.get_by_label_contains("Delete clip").click();
+    h.run();
+    // Nothing is gone until the second press.
+    assert!(run.join("01_r3_ann_900.mp4").exists());
+    h.get_by_label("Delete").click();
+    h.run();
+    assert!(!run.join("01_r3_ann_900.mp4").exists());
+    assert!(!run.join("01_r3_ann_900_ann.mkv").exists());
+    h.get_by_label("No clips yet");
+}
