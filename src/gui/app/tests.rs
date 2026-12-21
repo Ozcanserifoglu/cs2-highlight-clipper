@@ -151,7 +151,8 @@ fn matches_screen_asks_for_steam_details() {
     h.run();
     assert_eq!(h.state().view, View::Matches);
     h.get_by_label("No matches yet");
-    h.get_by_label("Steam Web API key");
+    // The CS Clipper server holds the API key, so only the auth code is asked.
+    assert!(h.query_by_label("Steam Web API key").is_none());
     h.get_by_label("Match history auth code");
     // Nothing filled in: the check cannot run.
     assert!(
@@ -160,10 +161,10 @@ fn matches_screen_asks_for_steam_details() {
             .is_disabled()
     );
 
-    // Text boxes in form order: API key, SteamID64, auth code, ...
+    // Text boxes in form order: SteamID64, auth code, ...
     fn steamid<'a>(h: &'a Harness<'static, ClipperApp>) -> egui_kittest::Node<'a> {
         h.get_all_by(|n| n.role() == Role::TextInput || n.role() == Role::PasswordInput)
-            .nth(1)
+            .next()
             .unwrap()
     }
     steamid(&h).focus();
