@@ -22,7 +22,13 @@ It is written in Rust and ships as two programs: `cs2clip-gui`, a desktop app, a
 | Downloading Valve demos | Written and tested with canned Steam replies. Not yet run against a real Steam client |
 | FACEIT | FACEIT has closed its download API. The app watches your Downloads folder and imports each demo you download from the match room |
 
-## Install
+## Download
+
+Windows builds are on the [Releases page](https://github.com/Ozcanserifoglu/cs2-highlight-clipper/releases). Each release has a zip with `cs2clip-gui.exe` (the app), `cs2clip.exe` (the command line tool) and a short README. Unzip it anywhere and start `cs2clip-gui.exe`; there is no installer. The files are not signed yet, so Windows SmartScreen may ask you to confirm the first time.
+
+A new release is built by pushing a tag such as `v0.2.0`, or by running the `release` workflow by hand from the Actions tab.
+
+## Build from source
 
 You need Rust (<https://rustup.rs>). Then:
 
@@ -222,4 +228,5 @@ src/config.rs     clipper.toml
 src/main.rs       cs2clip
 src/gui/          cs2clip-gui (egui)
 docs/             demo sources, screenshot
+packaging/        the README that goes into the Windows zip
 ```

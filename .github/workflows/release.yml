@@ -1,0 +1,53 @@
+name: release
+
+# Builds the Windows programs and attaches them to a GitHub Release.
+# Push a tag such as v0.2.0, or start it by hand from the Actions tab.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create, e.g. v0.2.0"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: build and publish (windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --all-features
+      - run: cargo test --release --all-features --lib
+      - name: pack the zip
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $dir = "cs2clip-$tag-windows-x64"
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          Copy-Item target/release/cs2clip-gui.exe, target/release/cs2clip.exe $dir
+          Copy-Item packaging/README-windows.txt "$dir/README.txt"
+          Copy-Item README.md "$dir/README.md"
+          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+          "ZIP=$dir.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" --clobber
+          else
+            gh release create "$TAG" "$ZIP" --target "$GITHUB_SHA" \
+              --title "cs2clip $TAG" --notes-file packaging/README-windows.txt
+          fi
