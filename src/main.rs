@@ -50,7 +50,7 @@ enum Cmd {
         player: Option<String>,
         #[arg(short = 'n', long, default_value_t = 5)]
         top: usize,
-        /// Demo path as CS2 on the gaming PC should see it (default: the given path).
+        /// Demo path on the PC that runs CS2 (default: the path given above).
         #[arg(long)]
         demo_path_on_pc: Option<String>,
         #[arg(short, long, default_value = "plan.json")]
@@ -72,7 +72,7 @@ enum Cmd {
         #[arg(long, default_value_t = 2.0)]
         seek_wait: f32,
     },
-    /// Dump parsed per-tick data as JSON (for debugging / cross-checking).
+    /// Dump the parsed tick data as JSON, to debug the parser or compare it with other tools.
     Dump {
         demo: PathBuf,
         /// Only samples with from <= tick <= to.
@@ -250,7 +250,10 @@ fn print_moments(tl: &Timeline, moments: &[Moment], top: usize) {
                 k.peak_speed,
                 k.shot_speed,
                 opt(k.stop_ms, "ms"),
-                opt(k.reaction_ms, "ms"),
+                match k.reaction_ms {
+                    Some(ms) if !k.reaction_trusted => format!("{ms}ms (too fast to trust)"),
+                    v => opt(v, "ms"),
+                },
                 opt(k.aim_error_deg, "°"),
                 k.shots,
                 k.tags.join(", ")

@@ -41,7 +41,7 @@ pub struct ClipperApp {
     pub selected: Option<usize>,
     /// Ranks picked for export.
     pub marked: BTreeSet<usize>,
-    /// Demo path as CS2 on the gaming PC sees it.
+    /// Demo path as CS2 sees it on the PC that will record.
     pub pc_path: String,
     pub status: Option<(String, bool)>,
 }
@@ -402,14 +402,14 @@ impl ClipperApp {
             self.recompute();
         }
 
-        theme::section(ui, "Demo path on the gaming PC");
+        theme::section(ui, "Demo path on the PC that runs CS2");
         ui.add(
             egui::TextEdit::singleline(&mut self.pc_path)
                 .desired_width(f32::INFINITY)
                 .hint_text(r"C:\demos\match.dem"),
         );
         ui.label(
-            RichText::new("Used in the playdemo command of the recording plan.")
+            RichText::new("The playdemo command in the recording plan uses this path.")
                 .small()
                 .color(MUTED),
         );
