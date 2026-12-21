@@ -557,7 +557,7 @@ impl MatchesView {
                     .size(18.0)
                     .color(ACCENT),
             );
-            ui.label(RichText::new("Steam").size(17.0).strong());
+            ui.label(theme::head("Steam", 22.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (text, color) = if n_done == 4 {
                     ("Ready".to_string(), GREEN)
@@ -632,7 +632,7 @@ impl MatchesView {
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(RichText::new(icon::FOLDER_OPEN).size(18.0).color(ACCENT));
-            ui.label(RichText::new("Folders").size(17.0).strong());
+            ui.label(theme::head("Folders", 22.0));
         });
         let demos_hint = format!("Empty: {}", self.account.demos_dir(&self.home).display());
         path_field(
@@ -687,7 +687,7 @@ impl MatchesView {
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(RichText::new(icon::VIDEO_CAMERA).size(18.0).color(ACCENT));
-            ui.label(RichText::new("Recording").size(17.0).strong());
+            ui.label(theme::head("Recording", 22.0));
         });
         ui.label(
             RichText::new(
@@ -768,15 +768,14 @@ impl MatchesView {
         let missing = self.account.missing_for_steam();
         ui.horizontal(|ui| {
             let n = self.library.entries.len();
-            ui.label(
-                RichText::new(match n {
+            ui.label(theme::head(
+                match n {
                     0 => "Library".to_string(),
                     1 => "1 match".to_string(),
                     n => format!("{n} matches"),
-                })
-                .size(18.0)
-                .strong(),
-            );
+                },
+                24.0,
+            ));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let check =
                     theme::primary("Check for new matches").min_size(egui::vec2(200.0, 34.0));
@@ -822,7 +821,7 @@ impl MatchesView {
                         .color(MUTED),
                 );
                 ui.add_space(6.0);
-                ui.label(RichText::new("No matches yet").size(20.0).strong());
+                ui.label(theme::head("No matches yet", 25.0));
                 ui.label(
                     RichText::new(
                         "Fill in the Steam details and press Check for new matches, or \
@@ -880,7 +879,7 @@ impl MatchesView {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new(icon::TROPHY).size(18.0).color(ACCENT));
-                ui.label(RichText::new("Your best").size(17.0).strong());
+                ui.label(theme::head("Your best", 22.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let n = self.best.picks.len();
                     go = ui

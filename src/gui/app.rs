@@ -366,8 +366,9 @@ impl ClipperApp {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new(icon::CROSSHAIR).size(22.0).color(ACCENT));
-            ui.label(RichText::new("CS Clipper").size(19.0).strong());
+            theme::logo(ui, 28.0);
+            ui.add_space(2.0);
+            ui.label(theme::head("CS Clipper", 26.0));
         });
         ui.add_space(22.0);
         for (view, glyph, label) in [
@@ -559,7 +560,7 @@ impl ClipperApp {
             ui.add_space((ui.available_height() * 0.22).max(20.0));
             ui.label(RichText::new(icon::FILM_STRIP).size(56.0).color(ACCENT));
             ui.add_space(8.0);
-            ui.label(RichText::new("Open a CS2 demo").size(26.0).strong());
+            ui.label(theme::head("Open a CS2 demo", 31.0));
             ui.add_space(4.0);
             ui.label(
                 RichText::new(
@@ -671,49 +672,40 @@ impl ClipperApp {
     }
 
     fn moment_list(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!("{} moments", self.moments.len()))
-                    .size(18.0)
-                    .strong(),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let n = self.marked.len();
-                let save = egui::Button::new(format!("Save plan ({n})")).fill(if n > 0 {
-                    ACCENT.gamma_multiply(0.8)
-                } else {
-                    CARD
-                });
-                if ui
-                    .add_enabled(n > 0, save)
-                    .on_disabled_hover_text("Tick some moments first")
-                    .clicked()
-                {
-                    let m = self.marked_moments();
-                    self.save_plan(m);
-                }
-                let record = ui
-                    .add_enabled(
-                        n > 0 && !self.matches.rec_busy(),
-                        egui::Button::new(format!("Record ({n})")),
-                    )
-                    .on_hover_text(
-                        "Opens the demo in CS2, records the ticked moments and makes the videos",
-                    )
-                    .on_disabled_hover_text("Tick some moments first");
-                if record.clicked()
-                    && let Some(plan) = self.plan_for(&self.marked_moments())
-                {
-                    let ctx = ui.ctx().clone();
-                    self.matches.record(&ctx, &self.settings, vec![plan], false);
-                }
-                if n > 0 && ui.button("Clear").clicked() {
-                    self.marked.clear();
-                }
-                if ui.button("Tick top 5").clicked() {
-                    self.marked = self.moments.iter().take(5).map(|m| m.rank).collect();
-                }
-            });
+        ui.label(theme::head(format!("{} moments", self.moments.len()), 26.0));
+        ui.horizontal_wrapped(|ui| {
+            let n = self.marked.len();
+            let record_button = if n > 0 {
+                theme::primary(format!("{}  Record ({n})", icon::RECORD))
+            } else {
+                egui::Button::new(format!("{}  Record ({n})", icon::RECORD))
+            };
+            let record = ui
+                .add_enabled(n > 0 && !self.matches.rec_busy(), record_button)
+                .on_hover_text(
+                    "Opens the demo in CS2, records the ticked moments and makes the videos",
+                )
+                .on_disabled_hover_text("Tick some moments first");
+            if record.clicked()
+                && let Some(plan) = self.plan_for(&self.marked_moments())
+            {
+                let ctx = ui.ctx().clone();
+                self.matches.record(&ctx, &self.settings, vec![plan], false);
+            }
+            if ui
+                .add_enabled(n > 0, egui::Button::new(format!("Save plan ({n})")))
+                .on_disabled_hover_text("Tick some moments first")
+                .clicked()
+            {
+                let m = self.marked_moments();
+                self.save_plan(m);
+            }
+            if ui.button("Tick top 5").clicked() {
+                self.marked = self.moments.iter().take(5).map(|m| m.rank).collect();
+            }
+            if n > 0 && ui.button("Clear").clicked() {
+                self.marked.clear();
+            }
         });
         ui.add_space(6.0);
 

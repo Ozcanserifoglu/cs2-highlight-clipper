@@ -72,7 +72,12 @@ pub fn run(start: Start) -> ExitCode {
             .with_app_id("cs2clip")
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([980.0, 600.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(egui::IconData {
+                rgba: theme::logo_pixels(64),
+                width: 64,
+                height: 64,
+            }),
         ..Default::default()
     };
     let demo = start.demo;

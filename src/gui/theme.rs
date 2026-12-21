@@ -7,25 +7,91 @@ use eframe::egui::{
 
 pub use egui_phosphor::regular as icon;
 
-/// Sidebar, the darkest layer.
-pub const NAV: Color32 = Color32::from_rgb(0x0b, 0x0d, 0x10);
-pub const BG: Color32 = Color32::from_rgb(0x0f, 0x11, 0x15);
-pub const PANEL: Color32 = Color32::from_rgb(0x14, 0x17, 0x1c);
-pub const CARD: Color32 = Color32::from_rgb(0x19, 0x1d, 0x23);
-pub const CARD_HOVER: Color32 = Color32::from_rgb(0x20, 0x25, 0x2c);
-pub const LINE: Color32 = Color32::from_rgb(0x26, 0x2b, 0x33);
-pub const TEXT: Color32 = Color32::from_rgb(0xec, 0xee, 0xf1);
-pub const MUTED: Color32 = Color32::from_rgb(0x87, 0x8f, 0x9c);
-pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0x9f, 0x43);
-pub const GREEN: Color32 = Color32::from_rgb(0x5f, 0xd3, 0x8d);
-pub const BLUE: Color32 = Color32::from_rgb(0x5a, 0xa9, 0xff);
-pub const RED: Color32 = Color32::from_rgb(0xff, 0x6b, 0x6b);
-pub const PURPLE: Color32 = Color32::from_rgb(0xc0, 0x8c, 0xff);
+// The palette of csclipper.com: warm dark browns, cream text, orange.
 
-pub fn apply(ctx: &egui::Context) {
+/// Sidebar, the darkest layer.
+pub const NAV: Color32 = Color32::from_rgb(0x12, 0x0d, 0x0a);
+/// Page background (`--bg` on the site).
+pub const BG: Color32 = Color32::from_rgb(0x17, 0x12, 0x0e);
+/// Side panels (`--bg2`).
+pub const PANEL: Color32 = Color32::from_rgb(0x22, 0x1a, 0x14);
+/// Cards (`--card`).
+pub const CARD: Color32 = Color32::from_rgb(0x2a, 0x20, 0x19);
+pub const CARD_HOVER: Color32 = Color32::from_rgb(0x33, 0x27, 0x1e);
+/// Borders (`--line`).
+pub const LINE: Color32 = Color32::from_rgb(0x3d, 0x2f, 0x24);
+/// Text (`--ink`).
+pub const TEXT: Color32 = Color32::from_rgb(0xf1, 0xe4, 0xcc);
+/// Secondary text (`--soft`).
+pub const MUTED: Color32 = Color32::from_rgb(0xb3, 0x9d, 0x80);
+/// Orange (`--accent`).
+pub const ACCENT: Color32 = Color32::from_rgb(0xef, 0x7a, 0x45);
+/// The logo's darker orange.
+pub const BRAND: Color32 = Color32::from_rgb(0xb4, 0x4a, 0x1f);
+/// Text on orange.
+pub const ON_ACCENT: Color32 = Color32::from_rgb(0xff, 0xf8, 0xef);
+pub const GREEN: Color32 = Color32::from_rgb(0x9c, 0xc9, 0x6b);
+/// Teal (`--teal`), for the second kind of highlight.
+pub const BLUE: Color32 = Color32::from_rgb(0x5f, 0xb7, 0xc3);
+pub const RED: Color32 = Color32::from_rgb(0xff, 0x6e, 0x5a);
+pub const PURPLE: Color32 = Color32::from_rgb(0xd4, 0x9a, 0xe8);
+
+/// The condensed bold face the site uses for headings and scores.
+pub const HEAD: &str = "head";
+
+/// Text in the heading face.
+pub fn head(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text)
+        .family(FontFamily::Name(HEAD.into()))
+        .size(size)
+}
+
+pub fn fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    ctx.set_fonts(fonts);
+    let mut add = |name: &str, bytes: Vec<u8>| {
+        fonts.font_data.insert(
+            name.to_string(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
+    };
+    add(
+        "barlow-latin",
+        include_bytes!("../../assets/fonts/BarlowCondensed-Bold-latin.ttf").to_vec(),
+    );
+    add(
+        "barlow-latin-ext",
+        include_bytes!("../../assets/fonts/BarlowCondensed-Bold-latin-ext.ttf").to_vec(),
+    );
+    // The site's body text is the system font; on Windows that is Segoe UI.
+    let body = [r"C:\Windows\Fonts\segoeui.ttf"]
+        .iter()
+        .find_map(|p| std::fs::read(p).ok());
+    if let Some(bytes) = body {
+        add("segoe", bytes);
+    }
+    let prop = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    if fonts.font_data.contains_key("segoe") {
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "segoe".into());
+    }
+    let mut head_family = vec!["barlow-latin".to_string(), "barlow-latin-ext".to_string()];
+    head_family.extend(prop);
+    fonts
+        .families
+        .insert(FontFamily::Name(HEAD.into()), head_family);
+    fonts
+}
+
+pub fn apply(ctx: &egui::Context) {
+    ctx.set_fonts(fonts());
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|style| {
         style.interaction.selectable_labels = false;
@@ -35,7 +101,7 @@ pub fn apply(ctx: &egui::Context) {
         style.spacing.scroll.floating = true;
         style.text_styles.insert(
             TextStyle::Heading,
-            FontId::new(22.0, FontFamily::Proportional),
+            FontId::new(26.0, FontFamily::Name(HEAD.into())),
         );
         style
             .text_styles
@@ -56,14 +122,14 @@ pub fn apply(ctx: &egui::Context) {
         let v = &mut style.visuals;
         v.dark_mode = true;
         v.panel_fill = PANEL;
-        v.window_fill = PANEL;
+        v.window_fill = CARD;
         v.extreme_bg_color = BG;
         v.faint_bg_color = CARD;
         v.override_text_color = Some(TEXT);
         v.hyperlink_color = ACCENT;
-        v.selection.bg_fill = ACCENT.gamma_multiply(0.28);
+        v.selection.bg_fill = ACCENT.gamma_multiply(0.30);
         v.selection.stroke = Stroke::new(1.0, ACCENT);
-        let r = CornerRadius::same(8);
+        let r = CornerRadius::same(10);
         for w in [
             &mut v.widgets.noninteractive,
             &mut v.widgets.inactive,
@@ -76,57 +142,140 @@ pub fn apply(ctx: &egui::Context) {
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
         v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
         v.widgets.inactive.weak_bg_fill = CARD_HOVER;
-        v.widgets.inactive.bg_fill = CARD_HOVER;
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x33, 0x39, 0x43));
-        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x2c, 0x32, 0x3b);
+        v.widgets.inactive.bg_fill = BG;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, LINE);
+        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x3d, 0x2e, 0x23);
+        v.widgets.hovered.bg_fill = BG;
         v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.6));
         v.widgets.active.weak_bg_fill = ACCENT.gamma_multiply(0.5);
     });
 }
 
-/// Colour for a 0..100 score.
+/// Colour for a 0..100 score: orange for the best, cream and teal below.
 pub fn score_color(score: f32) -> Color32 {
-    if score >= 85.0 {
+    if score >= 80.0 {
         ACCENT
-    } else if score >= 70.0 {
-        GREEN
-    } else if score >= 55.0 {
+    } else if score >= 65.0 {
+        Color32::from_rgb(0xf3, 0xa3, 0x7a)
+    } else if score >= 50.0 {
         BLUE
     } else {
         MUTED
     }
 }
 
-/// Rounded block with the score in it.
+/// The score as the site shows it: a big number in the heading face.
 pub fn score_badge(ui: &mut Ui, score: f32, size: Vec2, font: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     let c = score_color(score);
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(8), c.gamma_multiply(0.16));
-    p.rect_stroke(
-        rect,
-        CornerRadius::same(8),
-        Stroke::new(1.0, c.gamma_multiply(0.55)),
-        egui::StrokeKind::Inside,
-    );
+    p.rect_filled(rect, CornerRadius::same(10), BG);
     p.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         format!("{score:.0}"),
-        FontId::new(font, FontFamily::Proportional),
+        FontId::new(font * 1.35, FontFamily::Name(HEAD.into())),
         c,
     );
     resp
 }
 
-/// Small pill with a tag name.
+/// The logo mark: an orange rounded square with a white crosshair.
+pub fn logo(ui: &mut Ui, size: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let p = ui.painter();
+    let k = size / 32.0;
+    p.rect_filled(rect, CornerRadius::same((8.0 * k) as u8), BRAND);
+    let c = rect.center();
+    let stroke = Stroke::new(3.0 * k, ON_ACCENT);
+    for (a, b) in [
+        ((0.0, -10.0), (0.0, -4.0)),
+        ((0.0, 4.0), (0.0, 10.0)),
+        ((-10.0, 0.0), (-4.0, 0.0)),
+        ((4.0, 0.0), (10.0, 0.0)),
+    ] {
+        p.line_segment(
+            [c + Vec2::new(a.0, a.1) * k, c + Vec2::new(b.0, b.1) * k],
+            stroke,
+        );
+    }
+    for (x, y) in [
+        (0.0, -10.0),
+        (0.0, 10.0),
+        (-10.0, 0.0),
+        (10.0, 0.0),
+        (0.0, -4.0),
+        (0.0, 4.0),
+        (-4.0, 0.0),
+        (4.0, 0.0),
+    ] {
+        p.circle_filled(c + Vec2::new(x, y) * k, 1.5 * k, ON_ACCENT);
+    }
+    p.circle_filled(c, 2.2 * k, ON_ACCENT);
+    resp
+}
+
+/// The logo as window icon pixels (`size` square, RGBA).
+pub fn logo_pixels(size: u32) -> Vec<u8> {
+    let mut px = vec![0u8; (size * size * 4) as usize];
+    let k = size as f32 / 32.0;
+    let inside = |x: f32, y: f32| {
+        // Rounded square with radius 8 on a 32 grid.
+        let r = 8.0;
+        let cx = x.clamp(r, 32.0 - r);
+        let cy = y.clamp(r, 32.0 - r);
+        (x - cx).powi(2) + (y - cy).powi(2) <= r * r
+    };
+    let cross = |x: f32, y: f32| {
+        let (dx, dy) = (x - 16.0, y - 16.0);
+        let arm = |a: f32, b: f32| a.abs() <= 1.5 && (4.0..=10.0).contains(&b.abs());
+        let cap = |px: f32, py: f32| (dx - px).powi(2) + (dy - py).powi(2) <= 2.25;
+        arm(dx, dy)
+            || arm(dy, dx)
+            || [
+                (0.0, 4.0),
+                (0.0, 10.0),
+                (0.0, -4.0),
+                (0.0, -10.0),
+                (4.0, 0.0),
+                (10.0, 0.0),
+                (-4.0, 0.0),
+                (-10.0, 0.0),
+            ]
+            .iter()
+            .any(|&(a, b)| cap(a, b))
+            || dx * dx + dy * dy <= 2.2 * 2.2
+    };
+    for y in 0..size {
+        for x in 0..size {
+            let (fx, fy) = ((x as f32 + 0.5) / k, (y as f32 + 0.5) / k);
+            let i = ((y * size + x) * 4) as usize;
+            let c = if !inside(fx, fy) {
+                continue;
+            } else if cross(fx, fy) {
+                ON_ACCENT
+            } else {
+                BRAND
+            };
+            px[i..i + 4].copy_from_slice(&[c.r(), c.g(), c.b(), 255]);
+        }
+    }
+    px
+}
+
+/// Small round pill with a tag name, as on the site.
 pub fn chip(ui: &mut Ui, text: &str, color: Color32) {
+    let (fill, ink) = if color == MUTED {
+        (PANEL, TEXT)
+    } else {
+        (color.gamma_multiply(0.22), color)
+    };
     Frame::new()
-        .fill(color.gamma_multiply(0.14))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(7, 2))
+        .fill(fill)
+        .corner_radius(CornerRadius::same(99))
+        .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).small().color(color));
+            ui.label(RichText::new(text).small().color(ink));
         });
 }
 
@@ -153,12 +302,7 @@ pub fn tag_color(tag: &str) -> Color32 {
 /// Section title in small caps style.
 pub fn section(ui: &mut Ui, text: &str) {
     ui.add_space(10.0);
-    ui.label(
-        RichText::new(text.to_uppercase())
-            .small()
-            .strong()
-            .color(MUTED),
-    );
+    ui.label(head(text.to_uppercase(), 17.0).color(MUTED));
 }
 
 /// Labelled 0..1 bar used for the score breakdown.
@@ -199,17 +343,18 @@ pub fn card_frame(selected: bool, hovered: bool) -> Frame {
                 LINE
             },
         ))
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(CornerRadius::same(14))
         .inner_margin(Margin::same(12))
 }
 
 /// Big filled button for the one main action on a screen.
 pub fn primary(text: impl Into<egui::WidgetText>) -> egui::Button<'static> {
-    egui::Button::new(text)
-        .fill(ACCENT.gamma_multiply(0.9))
+    let text: egui::WidgetText = text.into();
+    egui::Button::new(text.color(ON_ACCENT).strong())
+        .fill(ACCENT)
         .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(8))
-        .min_size(Vec2::new(0.0, 34.0))
+        .corner_radius(CornerRadius::same(10))
+        .min_size(Vec2::new(0.0, 36.0))
 }
 
 /// One entry of the sidebar: icon, label, and an accent bar when selected.
@@ -257,7 +402,7 @@ pub fn nav_item(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> Respon
 /// Title and a muted line under it, at the top of a screen.
 pub fn header(ui: &mut Ui, title: &str, subtitle: &str) {
     ui.vertical(|ui| {
-        ui.label(RichText::new(title).size(22.0).strong());
+        ui.label(head(title, 34.0));
         if !subtitle.is_empty() {
             ui.label(RichText::new(subtitle).color(MUTED));
         }
@@ -269,7 +414,7 @@ pub fn card() -> Frame {
     Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1.0, LINE))
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(CornerRadius::same(14))
         .inner_margin(Margin::same(14))
 }
 
