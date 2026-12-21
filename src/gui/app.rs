@@ -81,7 +81,55 @@ pub struct InstallOffer {
     pub show: bool,
     pub desktop: bool,
     pub start_menu: bool,
-    pub error: Option<String>,
+    pub problem: Option<Problem>,
+}
+
+/// A short line to show, with the full text behind "Show details".
+#[derive(Clone, Debug, Default)]
+pub struct Problem {
+    pub summary: String,
+    pub details: String,
+    pub open: bool,
+}
+
+impl Problem {
+    pub fn new(summary: impl Into<String>, details: impl Into<String>) -> Self {
+        Problem {
+            summary: summary.into(),
+            details: details.into(),
+            open: false,
+        }
+    }
+
+    /// The summary in red, and the details behind a toggle.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(&self.summary).color(RED));
+            if !self.details.is_empty() {
+                let label = if self.open {
+                    "Hide details"
+                } else {
+                    "Show details"
+                };
+                if ui.small_button(label).clicked() {
+                    self.open = !self.open;
+                }
+            }
+        });
+        if self.open {
+            egui::ScrollArea::vertical()
+                .max_height(160.0)
+                .id_salt("problem-details")
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(&self.details)
+                            .small()
+                            .monospace()
+                            .color(MUTED),
+                    );
+                });
+        }
+    }
 }
 
 impl Default for InstallOffer {
@@ -90,9 +138,31 @@ impl Default for InstallOffer {
             show: false,
             desktop: true,
             start_menu: true,
-            error: None,
+            problem: None,
         }
     }
+}
+
+/// The message for an install whose copy worked but some shortcut did not.
+pub fn shortcut_problem(installed: &cs2_clipper::install::Installed) -> Problem {
+    let names: Vec<&str> = installed
+        .failed
+        .iter()
+        .map(|(p, _)| cs2_clipper::install::place_name(*p))
+        .collect();
+    let details = installed
+        .failed
+        .iter()
+        .map(|(_, e)| format!("{e:#}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Problem::new(
+        format!(
+            "CS Clipper is installed, but Windows could not make the {}. Press Install to try again.",
+            names.join(" or the ")
+        ),
+        details,
+    )
 }
 
 impl ClipperApp {
@@ -488,8 +558,8 @@ impl ClipperApp {
                     install = ui.add(theme::primary("Install")).clicked();
                     later = ui.button("Not now").clicked();
                 });
-                if let Some(e) = &self.install.error {
-                    ui.label(RichText::new(e).small().color(RED));
+                if let Some(p) = &mut self.install.problem {
+                    p.show(ui);
                 }
             });
         ui.add_space(10.0);
@@ -499,7 +569,8 @@ impl ClipperApp {
             let _ = self.matches.account.save(&self.matches.home);
         }
         if install {
-            let result = std::env::current_exe()
+            self.install.problem = None;
+            let installed = std::env::current_exe()
                 .map_err(anyhow::Error::from)
                 .and_then(|exe| {
                     cs2_clipper::install::install(
@@ -507,15 +578,24 @@ impl ClipperApp {
                         self.install.desktop,
                         self.install.start_menu,
                     )
-                })
-                .and_then(|target| {
-                    std::process::Command::new(&target)
-                        .spawn()
-                        .map_err(anyhow::Error::from)
                 });
-            match result {
-                Ok(_) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                Err(e) => self.install.error = Some(format!("Could not install: {e:#}")),
+            match installed {
+                Err(e) => {
+                    self.install.problem = Some(Problem::new(
+                        "Could not install CS Clipper.",
+                        format!("{e:#}"),
+                    ))
+                }
+                Ok(i) if !i.failed.is_empty() => self.install.problem = Some(shortcut_problem(&i)),
+                Ok(i) => match std::process::Command::new(&i.exe).spawn() {
+                    Ok(_) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(e) => {
+                        self.install.problem = Some(Problem::new(
+                            "CS Clipper is installed, but the new copy did not start. Open it from the shortcut.",
+                            format!("{}: {e}", i.exe.display()),
+                        ))
+                    }
+                },
             }
         }
     }

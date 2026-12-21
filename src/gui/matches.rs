@@ -809,7 +809,9 @@ impl MatchesView {
         if let (Some((place, on)), Some(t)) = (changed, target) {
             match install::set_shortcut(place, &t, on) {
                 Ok(()) => *self.shortcuts.lock().unwrap() = Some((desktop, start)),
-                Err(e) => self.message = Some((format!("{e:#}"), true)),
+                Err(e) => {
+                    self.message = Some((format!("{e}. Try again, or make it by hand."), true))
+                }
             }
         }
     }
