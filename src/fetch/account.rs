@@ -70,10 +70,6 @@ pub struct Account {
     pub demos_dir: String,
     /// Folder to watch for downloaded demos. Empty: the Downloads folder.
     pub watch_dir: String,
-    /// OBS WebSocket address. Empty: 127.0.0.1:4455.
-    pub obs_address: String,
-    /// OBS WebSocket password, a secret like the keys above.
-    pub obs_password: String,
     /// CS2 network console (launch option -netconport). Empty: 127.0.0.1:2121.
     pub cs2_console: String,
     /// Where recordings and finished videos go. Empty: `<app dir>/clips`.
@@ -90,8 +86,6 @@ impl fmt::Debug for Account {
             .field("last_share_code", &self.last_share_code)
             .field("demos_dir", &self.demos_dir)
             .field("watch_dir", &self.watch_dir)
-            .field("obs_address", &self.obs_address)
-            .field("obs_password", &hidden(&self.obs_password))
             .field("cs2_console", &self.cs2_console)
             .field("clips_dir", &self.clips_dir)
             .finish()
@@ -122,8 +116,8 @@ impl Account {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let path = Self::path(dir);
         let text = format!(
-            "# cs2clip account settings. Holds your Steam Web API key, match history\n\
-             # auth code and OBS password: do not share this file or commit it anywhere.\n\n{}",
+            "# cs2clip account settings. Holds your Steam Web API key and match\n\
+             # history auth code: do not share this file or commit it anywhere.\n\n{}",
             toml::to_string_pretty(self).expect("account serializes")
         );
         write_private(&path, text.as_bytes())
@@ -137,8 +131,6 @@ impl Account {
             &mut self.last_share_code,
             &mut self.demos_dir,
             &mut self.watch_dir,
-            &mut self.obs_address,
-            &mut self.obs_password,
             &mut self.cs2_console,
             &mut self.clips_dir,
         ] {
@@ -189,13 +181,6 @@ impl Account {
             downloads_dir()
         } else {
             PathBuf::from(self.watch_dir.trim())
-        }
-    }
-
-    pub fn obs_addr(&self) -> &str {
-        match self.obs_address.trim() {
-            "" => "127.0.0.1:4455",
-            a => a,
         }
     }
 

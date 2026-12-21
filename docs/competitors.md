@@ -46,7 +46,7 @@ Before this round it stopped short of a video. It wrote a plan with console and 
 
 ## What we picked
 
-1. Record the clips. `cs2clip record` now drives OBS through obs-websocket: it starts and stops the recording around each POV, saves each one under the plan's file name, and then runs ffmpeg to put the views together. Every cloud service above ends with an `.mp4`, and now this app does too.
+1. Record the clips. The app opens the demo in CS2, records the screen around each POV with ffmpeg, which it downloads by itself, and then puts the views together. There is no second program to install or set up. Every cloud service above ends with an `.mp4`, and now this app does too.
 2. Vertical video. TikTok, Shorts and Reels want 9:16. Each moment gets a vertical cut with the killer's view on top and the victim's below when there is one, plus a caption with the player, the moment and the score. Allstar charges for formats like this; live recorders leave the crop to you.
 3. Your best across matches. Leetify only clips plays that beat your own average. `cs2clip best` ranks every moment in your library, marks the ones above your usual level, and writes one plan for a montage of them. clipforge can join several demos, but only from rounds you marked while playing.
 

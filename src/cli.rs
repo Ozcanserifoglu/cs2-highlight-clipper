@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
 
+use cs2_clipper::capture::FfmpegRecorder;
 use cs2_clipper::config::{Config, Settings};
 use cs2_clipper::detect::{HighlightKind, Moment, find_moments};
 use cs2_clipper::fetch::gc::{MatchLookup, SavedReply};
@@ -18,8 +19,8 @@ use cs2_clipper::fetch::watch::FolderWatcher;
 use cs2_clipper::fetch::{Account, Library, Status, app_dir, date, now_secs};
 use cs2_clipper::finish::{Recorded, finish_all};
 use cs2_clipper::model::Timeline;
-use cs2_clipper::obs::Obs;
 use cs2_clipper::plan::build_plan;
+use cs2_clipper::tools::find_or_fetch;
 use cs2_clipper::{best, download, parse, record, update};
 
 #[derive(Parser)]
@@ -105,7 +106,7 @@ enum Cmd {
         out: PathBuf,
     },
     /// Record a plan (or a montage from `best`): CS2 plays each moment while
-    /// OBS records it, then ffmpeg makes the finished videos.
+    /// the app records the screen, then ffmpeg makes the finished videos.
     Record {
         plan: PathBuf,
         /// CS2 network console address (start CS2 with -netconport 2121).
@@ -114,16 +115,10 @@ enum Cmd {
         /// Print the console commands instead of sending them.
         #[arg(long)]
         dry_run: bool,
-        /// Start and stop OBS through obs-websocket. Without it the tool
-        /// prints when to press your own record hotkey.
+        /// Do not record the screen: print when to start and stop your own
+        /// recorder, then run `cs2clip finish` on the files.
         #[arg(long)]
-        obs: bool,
-        /// OBS WebSocket address (default: [obs] address in clipper.toml, or 127.0.0.1:4455).
-        #[arg(long)]
-        obs_address: Option<String>,
-        /// OBS WebSocket password (or set CS2CLIP_OBS_PASSWORD).
-        #[arg(long, env = "CS2CLIP_OBS_PASSWORD", hide_env_values = true)]
-        obs_password: Option<String>,
+        manual: bool,
         /// Folder for the recordings and finished videos (default: a clips
         /// folder next to the plan).
         #[arg(short, long)]
@@ -322,9 +317,7 @@ pub fn run() -> Result<ExitCode> {
             plan,
             netcon,
             dry_run,
-            obs,
-            obs_address,
-            obs_password,
+            manual,
             out,
             no_finish,
             rank,
@@ -344,19 +337,32 @@ pub fn run() -> Result<ExitCode> {
                 real_time: !dry_run,
                 out_dir: Some(out.clone()),
             };
-            let mut recorder: Box<dyn record::Recorder> = if obs && !dry_run {
-                let addr = obs_address.unwrap_or_else(|| file_cfg.obs.address.clone());
-                let pw = obs_password.unwrap_or_else(|| file_cfg.obs.password.clone());
-                let mut o = Obs::connect(&addr, Some(&pw))?;
-                println!("connected to OBS {}", o.version()?);
-                Box::new(record::ObsRecorder(o))
-            } else {
-                Box::new(record::Manual)
-            };
             let mut con: Box<dyn record::Console> = if dry_run {
                 Box::new(record::DryRun)
             } else {
                 Box::new(record::Netcon::connect(&netcon)?)
+            };
+            let capture = !manual && !dry_run;
+            let tools = if capture {
+                let home = cli.home.clone().unwrap_or_else(app_dir);
+                Some(find_or_fetch(
+                    &home,
+                    &file_cfg.finish.ffmpeg,
+                    file_cfg.capture.needs_filter(),
+                    &UreqHttp::default(),
+                    &mut |l| println!("{l}"),
+                )?)
+            } else {
+                None
+            };
+            let mut recorder: Box<dyn record::Recorder> = match &tools {
+                Some(t) => Box::new(FfmpegRecorder::new(
+                    t.ffmpeg.clone(),
+                    file_cfg.capture.clone(),
+                    out.clone(),
+                    true,
+                )),
+                None => Box::new(record::Manual),
             };
             let mut clips = Vec::new();
             for p in &plans {
@@ -372,8 +378,11 @@ pub fn run() -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             Recorded { clips, montage }.save(&out)?;
-            if obs && !no_finish {
-                finish_folder(&out, &file_cfg)?;
+            if let Some(t) = tools.filter(|_| !no_finish) {
+                let mut settings = file_cfg.clone();
+                settings.finish.ffmpeg = t.ffmpeg.to_string_lossy().into_owned();
+                settings.finish.ffprobe = t.ffprobe.to_string_lossy().into_owned();
+                finish_folder(&out, &settings)?;
             } else {
                 println!(
                     "save each recording in {} under the name printed above, then run: cs2clip finish \"{}\"",
@@ -382,7 +391,15 @@ pub fn run() -> Result<ExitCode> {
                 );
             }
         }
-        Cmd::Finish { dir } => finish_folder(&dir, &file_cfg)?,
+        Cmd::Finish { dir } => {
+            let home = cli.home.clone().unwrap_or_else(app_dir);
+            let mut settings = file_cfg.clone();
+            if let Some(t) = cs2_clipper::tools::find(&home, &file_cfg.finish.ffmpeg, None) {
+                settings.finish.ffmpeg = t.ffmpeg.to_string_lossy().into_owned();
+                settings.finish.ffprobe = t.ffprobe.to_string_lossy().into_owned();
+            }
+            finish_folder(&dir, &settings)?
+        }
         Cmd::Best {
             top,
             days,
@@ -443,7 +460,7 @@ pub fn run() -> Result<ExitCode> {
                 let m = best::montage(&picks, &file_cfg)?;
                 std::fs::write(&out, serde_json::to_string_pretty(&m)?)?;
                 println!(
-                    "\nwrote a montage of {} clips from {} demos to {}. Record it with: cs2clip record {} --obs",
+                    "\nwrote a montage of {} clips from {} demos to {}. Record it with: cs2clip record {}",
                     picks.len(),
                     m.plans.len(),
                     out.display(),

@@ -16,9 +16,9 @@ use cs2_clipper::fetch::steamgc::InAppGc;
 use cs2_clipper::fetch::sync::{Ctx, check_steam, import_file};
 use cs2_clipper::fetch::watch::FolderWatcher;
 use cs2_clipper::fetch::{Account, Entry, Library, Source, Status, app_dir};
-use cs2_clipper::obs::Obs;
 use cs2_clipper::plan::RecordingPlan;
 use cs2_clipper::record::record_and_finish;
+use cs2_clipper::tools::find_or_fetch;
 
 use super::theme::{self, ACCENT, BLUE, GREEN, MUTED, RED, icon};
 
@@ -65,16 +65,16 @@ pub struct MatchesView {
     saved: Account,
     pub library: Library,
     job: Option<Job>,
-    /// Recording runs on its own, so OBS and CS2 errors stay out of the
+    /// Recording runs on its own, so its errors stay out of the
     /// library and the library can keep working meanwhile.
     rec_job: Option<Job>,
     /// Last line from the recording, while it runs.
     pub rec_progress: Option<String>,
-    /// How the last recording or OBS test ended. Shown in the Recording box.
+    /// How the last recording or setup check ended. Shown in the Recording box.
     pub rec_message: Option<(String, bool)>,
     /// The same, once, for the status bar. The app takes it.
     rec_result: Option<(String, bool)>,
-    /// Whether the running job is a recording (true) or the OBS test, whose
+    /// Whether the running job is a recording (true) or the setup check, whose
     /// answer stays in the Recording box.
     rec_announce: bool,
     /// Latest progress lines, newest last.
@@ -162,7 +162,7 @@ impl MatchesView {
         };
     }
 
-    /// Record `plans` with OBS on a background thread, then make the videos.
+    /// Record `plans` on a background thread, then make the videos.
     pub fn record(
         &mut self,
         ctx: &egui::Context,
@@ -182,9 +182,8 @@ impl MatchesView {
                 montage,
                 &out,
                 a.cs2_console_addr(),
-                a.obs_addr(),
-                &a.obs_password,
                 &settings,
+                home,
                 log,
             )
             .map(|made| format!("Made {} videos in {}", made.len(), out.display()))
@@ -209,9 +208,8 @@ impl MatchesView {
                 true,
                 &out,
                 a.cs2_console_addr(),
-                a.obs_addr(),
-                &a.obs_password,
                 &settings,
+                home,
                 log,
             )
             .map(|made| format!("Made {} videos in {}", made.len(), out.display()))
@@ -219,15 +217,19 @@ impl MatchesView {
         });
     }
 
-    fn test_obs(&mut self, ctx: &egui::Context) {
+    /// Make sure ffmpeg is here, fetching it if needed, without touching CS2.
+    fn check_setup(&mut self, ctx: &egui::Context, settings: &Settings) {
         if self.rec_busy() || !self.save_account() {
             return;
         }
-        let a = self.account.clone();
-        self.start_rec(ctx, false, move |_, _| {
-            Obs::connect(a.obs_addr(), Some(&a.obs_password))
-                .and_then(|mut o| o.version())
-                .map(|v| format!("OBS {v} answered. Ready to record"))
+        let ffmpeg = settings.finish.ffmpeg.clone();
+        let need = settings.capture.needs_filter();
+        self.start_rec(ctx, false, move |home, log| {
+            find_or_fetch(home, &ffmpeg, need, &UreqHttp::default(), log)
+                .map(|_| {
+                    "Ready to record. Start CS2 with -netconport 2121 before you press Record"
+                        .to_string()
+                })
                 .map_err(|e| format!("{e:#}"))
         });
     }
@@ -245,7 +247,7 @@ impl MatchesView {
         self.rec_result.take()
     }
 
-    /// Like [`Self::start`], for recording and the OBS test.
+    /// Like [`Self::start`], for recording and the setup check.
     fn start_rec<F>(&mut self, ctx: &egui::Context, announce: bool, work: F)
     where
         F: FnOnce(&Path, &mut dyn FnMut(&str)) -> Result<String, String> + Send + 'static,
@@ -599,28 +601,15 @@ impl MatchesView {
         });
         ui.label(
             RichText::new(
-                "CS2 plays each moment while OBS records it, then ffmpeg makes the videos. \
-                 In OBS, switch on Tools > WebSocket Server Settings. In Steam, add \
-                 -netconport 2121 to the CS2 launch options. ffmpeg has to be on PATH.",
+                "A demo is match data, not video, so the app opens it in CS2 and records \
+                 the screen while each moment plays. Add -netconport 2121 to the CS2 launch \
+                 options in Steam and run CS2 in fullscreen windowed mode. The app gets \
+                 ffmpeg by itself the first time.",
             )
             .small()
             .color(MUTED),
         );
         ui.add_space(6.0);
-        plain_field(
-            ui,
-            "OBS address",
-            &mut self.account.obs_address,
-            false,
-            "Empty: 127.0.0.1:4455",
-        );
-        plain_field(
-            ui,
-            "OBS password",
-            &mut self.account.obs_password,
-            true,
-            "Shown under Tools > WebSocket Server Settings > Show Connect Info.",
-        );
         plain_field(
             ui,
             "CS2 console",
@@ -637,11 +626,12 @@ impl MatchesView {
             &clips_hint,
         );
         if ui
-            .add_enabled(!self.rec_busy(), egui::Button::new("Test OBS"))
+            .add_enabled(!self.rec_busy(), egui::Button::new("Check recording setup"))
+            .on_hover_text("Gets ffmpeg if this PC has none. Does not need CS2 open")
             .clicked()
         {
             let ctx = ui.ctx().clone();
-            self.test_obs(&ctx);
+            self.check_setup(&ctx, settings);
         }
         self.rec_status(ui);
 
@@ -795,8 +785,8 @@ impl MatchesView {
                             theme::primary(format!("Record a montage of {n}")),
                         )
                         .on_hover_text(
-                            "Records each moment with OBS, makes the clips and joins them, \
-                             best last",
+                            "Opens each moment in CS2, records it, makes the clips and \
+                             joins them, best last",
                         )
                         .clicked();
                 });

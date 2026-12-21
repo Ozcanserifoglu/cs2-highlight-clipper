@@ -697,7 +697,9 @@ impl ClipperApp {
                         n > 0 && !self.matches.rec_busy(),
                         egui::Button::new(format!("Record ({n})")),
                     )
-                    .on_hover_text("Record the ticked moments with OBS and make the videos")
+                    .on_hover_text(
+                        "Opens the demo in CS2, records the ticked moments and makes the videos",
+                    )
                     .on_disabled_hover_text("Tick some moments first");
                 if record.clicked()
                     && let Some(plan) = self.plan_for(&self.marked_moments())

@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::capture::CaptureSettings;
 use crate::finish::FinishSettings;
 use crate::plan::RecordTemplates;
 
@@ -18,27 +19,7 @@ pub struct Settings {
     pub detect: Config,
     pub record: RecordTemplates,
     pub finish: FinishSettings,
-    pub obs: ObsSettings,
-}
-
-/// Where OBS listens. Turn the server on in OBS under Tools > WebSocket
-/// Server Settings.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ObsSettings {
-    pub address: String,
-    /// Leave empty and pass `--obs-password`, or set `CS2CLIP_OBS_PASSWORD`,
-    /// to keep it out of this file.
-    pub password: String,
-}
-
-impl Default for ObsSettings {
-    fn default() -> Self {
-        ObsSettings {
-            address: "127.0.0.1:4455".into(),
-            password: String::new(),
-        }
-    }
+    pub capture: CaptureSettings,
 }
 
 impl Settings {
@@ -54,8 +35,8 @@ impl Settings {
         out.push_str(&toml::to_string_pretty(&self.record).expect("templates serialize"));
         out.push_str("\n[finish]\n");
         out.push_str(&toml::to_string_pretty(&self.finish).expect("finish settings serialize"));
-        out.push_str("\n[obs]\n");
-        out.push_str(&toml::to_string_pretty(&self.obs).expect("obs settings serialize"));
+        out.push_str("\n[capture]\n");
+        out.push_str(&toml::to_string_pretty(&self.capture).expect("capture settings serialize"));
         out
     }
 }

@@ -2,6 +2,7 @@
 //! plan clips from the killer's view, plus the victim's for good shots.
 
 pub mod best;
+pub mod capture;
 pub mod config;
 pub mod detect;
 pub mod download;
@@ -9,8 +10,8 @@ pub mod fetch;
 pub mod finish;
 pub mod geometry;
 pub mod model;
-pub mod obs;
 pub mod parse;
 pub mod plan;
 pub mod record;
+pub mod tools;
 pub mod update;

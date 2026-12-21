@@ -1,7 +1,7 @@
-//! Driving CS2 and OBS to record clips. Console commands go over CS2's
-//! network console: start CS2 with the launch option `-netconport 2121` and
-//! run `cs2clip record`. OBS starts and stops through obs-websocket; without
-//! it the tool prints when to press your own record hotkey.
+//! Driving CS2 to film the moments. A demo is match data, not video, so the
+//! clips come from CS2 playing the demo while the app records the screen:
+//! console commands go over CS2's network console (launch option
+//! `-netconport 2121`) and [`crate::capture`] records each view with ffmpeg.
 
 use std::io::Write;
 use std::net::TcpStream;
@@ -11,10 +11,12 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
+use crate::capture::FfmpegRecorder;
 use crate::config::Settings;
-use crate::finish::{Recorded, RecordedClip, RecordedPov, finish_all};
-use crate::obs::Obs;
+use crate::fetch::net::UreqHttp;
+use crate::finish::{FinishSettings, Recorded, RecordedClip, RecordedPov, finish_all};
 use crate::plan::RecordingPlan;
+use crate::tools::find_or_fetch;
 
 pub trait Console {
     fn send(&mut self, line: &str) -> Result<()>;
@@ -74,19 +76,6 @@ impl Recorder for Manual {
     fn stop(&mut self) -> Result<Option<PathBuf>> {
         println!("# STOP recording");
         Ok(None)
-    }
-}
-
-/// OBS through obs-websocket.
-pub struct ObsRecorder(pub Obs);
-
-impl Recorder for ObsRecorder {
-    fn start(&mut self, file: &str) -> Result<()> {
-        let _ = file;
-        self.0.start_record()
-    }
-    fn stop(&mut self) -> Result<Option<PathBuf>> {
-        self.0.stop_record().map(Some)
     }
 }
 
@@ -184,39 +173,54 @@ pub fn run(
     Ok(done)
 }
 
-/// Record with OBS and make the finished videos: what the app's Record
-/// buttons run. `plans` share one output folder; `montage` joins them.
-#[allow(clippy::too_many_arguments)]
+/// Play each moment in CS2, record the screen and make the finished videos:
+/// what the app's Record buttons run. `plans` share one output folder;
+/// `montage` joins them. ffmpeg is fetched into `app_dir` on first use.
 pub fn record_and_finish(
     plans: &[RecordingPlan],
     montage: bool,
     out: &Path,
     cs2_console: &str,
-    obs_address: &str,
-    obs_password: &str,
     settings: &Settings,
+    app_dir: &Path,
     log: &mut dyn FnMut(&str),
 ) -> Result<Vec<PathBuf>> {
-    let mut obs = Obs::connect(obs_address, Some(obs_password))?;
-    log(&format!("connected to OBS {}", obs.version()?));
     let mut con = Netcon::connect(cs2_console)?;
+    let tools = find_or_fetch(
+        app_dir,
+        &settings.finish.ffmpeg,
+        settings.capture.needs_filter(),
+        &UreqHttp::default(),
+        log,
+    )?;
     let opts = RecordOptions {
-        load_wait_s: 20.0,
-        seek_wait_s: 2.0,
+        load_wait_s: settings.capture.load_wait_s,
+        seek_wait_s: settings.capture.seek_wait_s,
         ranks: Vec::new(),
         real_time: true,
         out_dir: Some(out.to_path_buf()),
     };
-    let mut rec = ObsRecorder(obs);
+    let mut rec = FfmpegRecorder::new(
+        tools.ffmpeg.clone(),
+        settings.capture.clone(),
+        out.to_path_buf(),
+        true,
+    );
+    log("Loading the demo in CS2");
     let mut clips = Vec::new();
     for p in plans {
         clips.extend(run(p, &mut con, &mut rec, &opts, log)?);
     }
     Recorded { clips, montage }.save(out)?;
-    finish_all(out, &settings.finish, log)
+    let finish = FinishSettings {
+        ffmpeg: tools.ffmpeg.to_string_lossy().into_owned(),
+        ffprobe: tools.ffprobe.to_string_lossy().into_owned(),
+        ..settings.finish.clone()
+    };
+    finish_all(out, &finish, log)
 }
 
-/// The plan's file name with the extension OBS used (mkv, mp4, mov...).
+/// The plan's file name with the extension of the recording (mkv, mp4...).
 fn named_like(planned: &str, raw: &Path) -> String {
     let stem = Path::new(planned)
         .file_stem()
@@ -228,7 +232,7 @@ fn named_like(planned: &str, raw: &Path) -> String {
     }
 }
 
-/// OBS can answer before the file is closed. Wait until its size stops
+/// A recorder can return before the file is closed. Wait until its size stops
 /// changing, for up to ten seconds.
 fn wait_until_written(path: &Path) {
     let size = || std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -244,6 +248,9 @@ fn wait_until_written(path: &Path) {
 }
 
 fn move_file(from: &Path, to: &Path) -> Result<()> {
+    if from == to {
+        return Ok(());
+    }
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
@@ -281,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_obs_extension() {
+    fn keeps_the_recording_extension() {
         assert_eq!(
             named_like(
                 "01_r3_a_killer_a.mp4",
@@ -289,6 +296,28 @@ mod tests {
             ),
             "01_r3_a_killer_a.mkv"
         );
+    }
+
+    /// Writes a small file per view, in a folder of its own, like a
+    /// recorder that saves elsewhere.
+    struct FakeRecorder {
+        dir: PathBuf,
+        log: Vec<String>,
+        n: usize,
+    }
+
+    impl Recorder for FakeRecorder {
+        fn start(&mut self, file: &str) -> Result<()> {
+            self.log.push(format!("start {file}"));
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<Option<PathBuf>> {
+            self.log.push("stop".into());
+            self.n += 1;
+            let p = self.dir.join(format!("raw_{}.mkv", self.n));
+            std::fs::write(&p, b"video")?;
+            Ok(Some(p))
+        }
     }
 
     struct Log(Vec<String>);
@@ -300,12 +329,11 @@ mod tests {
     }
 
     #[test]
-    fn records_each_pov_with_obs_and_names_the_files() {
+    fn records_each_pov_and_names_the_files() {
         use crate::detect::PovRole;
         use crate::plan::{ClipPlan, PovRecording};
         let raw = tempfile::tempdir().unwrap();
         let out = tempfile::tempdir().unwrap();
-        let fake = crate::obs::fake::start(None, raw.path().to_path_buf());
         let pov = |role, name: &str, tick| PovRecording {
             file: format!("01_r2_ann_500_{name}.mp4"),
             role,
@@ -345,7 +373,11 @@ mod tests {
             }],
         };
         let mut con = Log(Vec::new());
-        let mut rec = ObsRecorder(Obs::connect(&fake.addr, None).unwrap());
+        let mut rec = FakeRecorder {
+            dir: raw.path().to_path_buf(),
+            log: Vec::new(),
+            n: 0,
+        };
         let opts = RecordOptions {
             load_wait_s: 0.0,
             seek_wait_s: 0.0,
@@ -363,10 +395,117 @@ mod tests {
         assert_eq!(clips[0].title, "3K · peek");
         assert_eq!(clips[0].povs[1].goto_tick, 460);
         assert_eq!(
-            *fake.log.lock().unwrap(),
-            ["StartRecord", "StopRecord", "StartRecord", "StopRecord"]
+            rec.log,
+            [
+                "start 01_r2_ann_500_ann.mp4",
+                "stop",
+                "start 01_r2_ann_500_ben.mp4",
+                "stop"
+            ]
         );
         assert_eq!(con.0[0], "playdemo a");
         assert_eq!(con.0.iter().filter(|l| *l == "demo_resume").count(), 2);
+    }
+
+    /// The whole path with a fake CS2 console and a test pattern in place
+    /// of the screen. Needs ffmpeg on PATH; skipped without it.
+    #[test]
+    fn record_and_finish_end_to_end() {
+        use crate::detect::PovRole;
+        use crate::plan::{ClipPlan, PovRecording};
+        use std::io::{BufRead, BufReader};
+        if !crate::tools::command("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            eprintln!("ffmpeg not found, skipping");
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let cs2 = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            BufReader::new(s)
+                .lines()
+                .map_while(|l| l.ok())
+                .collect::<Vec<String>>()
+        });
+        let pov = |role, name: &str, tick| PovRecording {
+            file: format!("01_r2_ann_500_{name}.mp4"),
+            role,
+            name: name.into(),
+            steamid: 1,
+            goto_tick: tick,
+            start_tick: tick,
+            end_tick: tick + 64,
+            seconds: 1.0,
+            console: vec![
+                format!("demo_gototick {tick}"),
+                "demo_resume".into(),
+                "demo_pause".into(),
+            ],
+        };
+        let plan = RecordingPlan {
+            demo: "a.dem".into(),
+            map: "de_mirage".into(),
+            tick_rate: 64.0,
+            load_console: vec!["playdemo a.dem".into()],
+            clips: vec![ClipPlan {
+                id: "01_r2_ann_500".into(),
+                rank: 1,
+                score: 91.0,
+                round: Some(2),
+                attacker: "ann".into(),
+                kinds: vec![],
+                title: "3K".into(),
+                summary: "ann: 3K".into(),
+                povs: vec![
+                    pov(PovRole::Killer, "ann", 400),
+                    pov(PovRole::Victim, "ben", 432),
+                ],
+                ffmpeg_side_by_side: None,
+                ffmpeg_sequence: String::new(),
+            }],
+        };
+        let mut settings = Settings::default();
+        settings.capture.input = ["-re", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30"]
+            .map(String::from)
+            .to_vec();
+        settings.capture.load_wait_s = 0.0;
+        settings.capture.seek_wait_s = 0.0;
+        settings.finish.crf = 30;
+        let home = tempfile::tempdir().unwrap();
+        let out = home.path().join("clips");
+        let mut lines = Vec::new();
+        let made = record_and_finish(
+            &[plan],
+            false,
+            &out,
+            &addr,
+            &settings,
+            home.path(),
+            &mut |l| lines.push(l.to_string()),
+        )
+        .unwrap();
+        let names: Vec<String> = made
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "01_r2_ann_500.mp4",
+                "01_r2_ann_500_side_by_side.mp4",
+                "01_r2_ann_500_vertical.mp4"
+            ]
+        );
+        assert!(out.join("01_r2_ann_500_ann.mkv").is_file());
+        assert!(out.join("recorded.json").is_file());
+        // The console connection closes when recording is done, which ends
+        // the fake CS2.
+        let sent = cs2.join().unwrap();
+        assert_eq!(sent[0], "playdemo a.dem");
+        assert_eq!(sent.iter().filter(|l| *l == "demo_resume").count(), 2);
     }
 }

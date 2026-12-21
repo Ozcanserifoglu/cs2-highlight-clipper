@@ -7,7 +7,6 @@
 //! the output folder as the working folder, so file names never need quoting.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -347,7 +346,7 @@ pub fn montage_job(
 /// Whether a video file has a sound track, by asking ffprobe. False when
 /// ffprobe is missing or cannot read the file.
 pub fn has_audio(s: &FinishSettings, file: &Path) -> bool {
-    Command::new(&s.ffprobe)
+    crate::tools::command(&s.ffprobe)
         .args([
             "-v",
             "error",
@@ -369,15 +368,15 @@ pub fn run_job(job: &Job, dir: &Path, s: &FinishSettings) -> Result<PathBuf> {
     if let Some(text) = &job.caption {
         std::fs::write(dir.join(format!("{}.txt", job.output)), text)?;
     }
-    let out = Command::new(&s.ffmpeg)
+    let out = crate::tools::command(&s.ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin"])
         .args(&job.args)
         .current_dir(dir)
         .output()
         .with_context(|| {
             format!(
-                "starting {}. Install ffmpeg (https://ffmpeg.org/download.html) and put it on PATH, \
-                 or set [finish] ffmpeg in clipper.toml",
+                "starting {}. Record once from the app to have it fetched, install ffmpeg \
+                 (https://ffmpeg.org/download.html), or set [finish] ffmpeg in clipper.toml",
                 s.ffmpeg
             )
         })?;
@@ -592,15 +591,15 @@ mod tests {
     }
 
     fn ffmpeg_ok() -> bool {
-        Command::new("ffmpeg")
+        std::process::Command::new("ffmpeg")
             .arg("-version")
             .output()
             .is_ok_and(|o| o.status.success())
     }
 
-    /// A short test video with a tone, like a recording from OBS.
+    /// A short test video with a tone, like a screen recording.
     fn fake_recording(dir: &Path, name: &str, secs: u32, color: &str) {
-        let st = Command::new("ffmpeg")
+        let st = std::process::Command::new("ffmpeg")
             .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
             .arg(format!("color=c={color}:s=640x360:r=30:d={secs}"))
             .args(["-f", "lavfi", "-i"])
@@ -622,7 +621,7 @@ mod tests {
     }
 
     fn probe(dir: &Path, file: &str) -> String {
-        let o = Command::new("ffprobe")
+        let o = std::process::Command::new("ffprobe")
             .args([
                 "-v",
                 "error",

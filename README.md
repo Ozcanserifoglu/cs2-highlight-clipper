@@ -2,7 +2,7 @@
 
 Finds the moments worth clipping in a Counter-Strike 2 demo: clutches, multikills and good peeks. Each one gets a score from 0 to 100, all three kinds share one ranked list, and every moment is filmed from the killer's eyes, and from the victim's eyes too when the shot was good enough to watch twice.
 
-It then records them. CS2 plays the demo while OBS records each view, and ffmpeg turns the recordings into finished videos: the full clip, killer and victim side by side, and a 9:16 cut for TikTok, Shorts and Reels with the player, the moment and its score written on it. Across all your matches it picks your best moments, marks the ones above your usual level, and joins them into a montage.
+It then turns them into videos. A demo is match data, not video, so the app opens it in CS2, records the screen while each view plays, and ffmpeg makes the finished videos: the full clip, killer and victim side by side, and a 9:16 cut for TikTok, Shorts and Reels with the player, the moment and its score written on it. Across all your matches it picks your best moments, marks the ones above your usual level, and joins them into a montage.
 
 Everything runs on your own PC. Nothing is uploaded, there is no account to make and no limit on clips.
 
@@ -22,7 +22,7 @@ It is written in Rust and ships as one Windows program, `cs2clip.exe`. Started w
 | Desktop app | Works on Linux. Builds on Windows in CI; nobody has clicked through it there yet |
 | Recording plan (ticks, POVs, CS2 console commands, ffmpeg) | Works. The console commands have not been tried in the game |
 | Sending commands to CS2 (`-netconport`) | Written, not yet tried against today's CS2 |
-| OBS control (obs-websocket 5) | Works against a test server that speaks the protocol. Not yet run with a real OBS |
+| Recording the screen (ffmpeg `ddagrab`, fetched on first use) | Works end to end with a test pattern in place of the screen and a fake CS2 console. Not yet run against the real game |
 | Finished videos with ffmpeg (full, side by side, vertical, captions, montage) | Works, tested with the real ffmpeg on generated video |
 | Your best across matches, usual level, montage plan | Works, tested on the public demo |
 | Downloading Valve demos | Written and tested with canned Steam replies. Not yet run against a real Steam client |
@@ -69,22 +69,25 @@ Set **Demo path on the PC that runs CS2** when you analyse a demo on one machine
 
 ## Recording the clips
 
-You need three things on the PC that runs CS2:
+A demo holds positions, aim and shots, not pictures. To get a video, the app opens the demo in CS2, jumps to each moment, switches to the right player and records the screen while it plays. You do not have to watch, but CS2 has to stay on screen while it records.
 
-1. OBS 28 or newer, with the WebSocket server on (Tools > WebSocket Server Settings). Set OBS to capture the game, as you would for any recording.
-2. The launch option `-netconport 2121` for CS2 (Steam: Counter-Strike 2 > Properties > Launch options). The app sends console commands to CS2 through that port.
-3. ffmpeg on PATH (<https://ffmpeg.org/download.html>), or its path under `[finish]` in `clipper.toml`.
+Before the first recording:
 
-In the app, fill in the **Recording** box on the My matches screen (the OBS address and password, and where the videos go) and press **Test OBS**. Then open a demo, tick moments and press **Record**. The app loads the demo in CS2, and for each view it jumps to the right tick, switches to that player, starts OBS, plays the moment and stops OBS. When the last view is done it makes the videos.
+1. Add the launch option `-netconport 2121` to CS2 (Steam: Counter-Strike 2 > Properties > Launch options). The app sends console commands to CS2 through that port.
+2. Run CS2 in fullscreen windowed or windowed mode on your main monitor. The app records that monitor.
+
+There is nothing to install. The first time you record, the app downloads ffmpeg (about 200 MB, the static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds)), checks it against the published checksum and keeps it in the app folder. **Check recording setup** in the Recording box on My matches does that ahead of time. An ffmpeg you already have on PATH is used when it has the `ddagrab` grabber.
+
+Then open a demo, tick moments and press **Record**. Progress shows in the status bar. When the last view is done, the videos are in the folder set under **Videos go to**.
 
 From the command line:
 
 ```
 cs2clip plan match.dem -p YourName -n 5 -o plan.json
-cs2clip record plan.json --obs --obs-password <password>
+cs2clip record plan.json
 ```
 
-The password can also come from `CS2CLIP_OBS_PASSWORD`, so it stays out of your shell history. The recordings and videos go to a `clips` folder next to the plan, or to `--out`.
+The recordings and videos go to a `clips` folder next to the plan, or to `--out`.
 
 For each moment you get:
 
@@ -104,11 +107,13 @@ font = "C:/Windows/Fonts/segoeuib.ttf"
 crf = 18
 ```
 
-Without `--obs`, `cs2clip record` prints when to start and stop your own recording and the file name to save it under. Put the files in the clips folder and run `cs2clip finish <folder>` to make the videos. `finish` also redoes the videos after you change the settings, without recording again.
+The screen grab lives under `[capture]`: pick another monitor with `monitor = 1`, or set `input` to other ffmpeg input arguments (for example `["-f", "gdigrab", "-framerate", "60", "-i", "desktop"]` for an ffmpeg without `ddagrab`). Recordings have no sound yet.
+
+With `--manual`, `cs2clip record` does not record the screen. It prints when to start and stop your own recorder and the file name to save each recording under. Put the files in the clips folder and run `cs2clip finish <folder>` to make the videos. `finish` also redoes the videos after you change the settings, without recording again.
 
 ## Your best across matches
 
-Each analysed match keeps its moments next to the demo, so the app can rank all of them together. The **Your best** card on the My matches screen lists your top five and marks with a `+` the ones above your usual level, which is the score three in four of your moments stay under. It needs at least eight moments to say what usual is. **Record a montage** records those moments and joins them into one video, best one last, in both the wide and the vertical format.
+Each analysed match keeps its moments next to the demo, so the app can rank all of them together. The **Your best** card on the My matches screen lists your top five and marks with a `+` the ones above your usual level, which is the score three in four of your moments stay under. It needs at least eight moments to say what usual is. **Record a montage** opens those moments in CS2, records them and joins them into one video, best one last, in both the wide and the vertical format.
 
 From the command line:
 
@@ -116,7 +121,7 @@ From the command line:
 cs2clip best                       # your 10 best moments so far
 cs2clip best --days 30 -k clutch   # best clutches of the last month
 cs2clip best -n 8 -o montage.json  # a montage plan
-cs2clip record montage.json --obs  # record it; montage.mp4 and montage_vertical.mp4 come out
+cs2clip record montage.json        # record it; montage.mp4 and montage_vertical.mp4 come out
 ```
 
 ## Downloading your matches
@@ -157,7 +162,7 @@ cs2clip analyze match.dem -k clutch,multikill     # only clutches and multikills
 cs2clip analyze match.dem --all --json out.json   # every gun kill, also as JSON
 cs2clip plan match.dem -p YourName -n 5 -o plan.json --demo-path-on-pc "C:\demos\match.dem"
 cs2clip record plan.json --dry-run                # print what would go to CS2
-cs2clip record plan.json --obs                    # record with OBS and make the videos
+cs2clip record plan.json                          # play the moments in CS2, record, make the videos
 cs2clip finish clips                              # make the videos again from the recordings
 cs2clip best -n 10 -o montage.json                # best moments across matches, as a montage plan
 cs2clip sharecode CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx
@@ -280,7 +285,8 @@ CI (`.github/workflows/ci.yml`) runs rustfmt, clippy with warnings as errors and
 - The in-app update on a real release. It needs the repository to be public first.
 - The demo link format and its host. The app accepts any `http` or `https` link that Valve's reply carries.
 - Whether `spec_player` and `-netconport` still work in today's CS2.
-- A recording with a real OBS. The client is tested against a fake server that follows the obs-websocket 5 protocol, including its password check.
+- A recording against the real game. The whole path is tested with a fake CS2 console and a test pattern in place of the screen. Whether `ddagrab` sees CS2 in every window mode is open.
+- Sound. Recordings are video only for now.
 - How long CS2 needs after `playdemo` (20 s) and after `demo_gototick` (2 s) before recording starts.
 - How far the `spotted` flag lags behind real sight. The 120 ms floor is a guess from one demo.
 - The app on Windows and macOS. It builds on Windows in CI, but nobody has used it there.
@@ -294,8 +300,9 @@ src/parse.rs      demo to Timeline (source2-demo)
 src/model.rs      Timeline: players, tick samples, kills, shots, rounds
 src/detect/       peeks, multikills and clutches, and their scores; reads only the Timeline, tested on fake data
 src/plan.rs       moments to recording plan, console commands, ffmpeg
-src/record.rs     drives CS2 and OBS through a plan
-src/obs.rs        obs-websocket 5 client
+src/record.rs     drives CS2 through a plan
+src/capture.rs    records the screen with ffmpeg
+src/tools.rs      finds ffmpeg, or fetches it on Windows
 src/finish.rs     ffmpeg: full, side by side, vertical, captions, montage
 src/best.rs       best moments across the library, usual level, montage plan
 src/download.rs   share codes and Steam Web API replies

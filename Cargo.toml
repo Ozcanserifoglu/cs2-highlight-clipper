@@ -15,7 +15,6 @@ debug = false
 
 [dependencies]
 anyhow = "1.0.105"
-base64 = "0.23.1"
 bzip2 = "0.6.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 eframe = { version = "0.38.1", optional = true }
@@ -30,8 +29,8 @@ sha2 = "0.11.3"
 source2-demo = { version = "0.6.2", default-features = false, features = ["cs2"] }
 tempfile = "3.27.0"
 toml = "1.2.3"
-tungstenite = { version = "0.27", default-features = false, features = ["handshake"] }
 ureq = "3.3"
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 
 [features]
 default = ["gui"]

@@ -279,12 +279,12 @@ fn matches_screen_shows_best_and_recording() {
     assert_eq!(h.state().matches.best.usual, Some(80.0));
     assert_eq!(h.get_all_by_label("+").count(), 2);
     h.get_by_label("Recording");
-    h.get_by_label("Test OBS");
-    h.get_by_label("OBS password");
+    h.get_by_label("Check recording setup");
+    h.get_by_label("CS2 console");
 }
 
 #[test]
-fn obs_not_running_stays_in_the_recording_box() {
+fn cs2_not_running_stays_in_the_recording_box() {
     let home = tempfile::tempdir().unwrap();
     // A port nobody listens on.
     let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -294,15 +294,17 @@ fn obs_not_running_stays_in_the_recording_box() {
         .port();
     let mut app = matches_app(home.path());
     app.view = View::Matches;
-    app.matches.account.obs_address = format!("127.0.0.1:{port}");
+    app.matches.account.cs2_console = format!("127.0.0.1:{port}");
     let mut h = harness(app);
     h.run();
-    // Opening the screen does not touch OBS.
+    // Opening the screen starts nothing.
     assert!(!h.state().matches.rec_busy());
     assert!(h.state().matches.message.is_none());
-    h.get_by_label("Test OBS").scroll_to_me();
-    h.run();
-    h.get_by_label("Test OBS").click();
+    h.get_by_label("Check recording setup");
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .matches
+        .record(&ctx, &Settings::default(), Vec::new(), false);
     for _ in 0..100 {
         h.run();
         if !h.state().matches.rec_busy() {
@@ -311,10 +313,10 @@ fn obs_not_running_stays_in_the_recording_box() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let (text, err) = h.state().matches.rec_message.clone().unwrap();
-    assert!(err && text.starts_with("OBS is not answering"), "{text}");
-    assert!(!text.contains("os error"), "{text}");
-    // The library and the status bar stay quiet.
+    assert!(err && text.starts_with("CS2 is not answering"), "{text}");
+    assert!(text.contains("-netconport 2121"), "{text}");
+    // The library stays quiet; the status bar carries the result.
     assert!(h.state().matches.message.is_none());
-    assert!(h.state().status.is_none());
+    assert_eq!(h.state().status.as_ref().map(|s| s.1), Some(true));
     assert_eq!(h.state().view, View::Matches);
 }
