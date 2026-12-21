@@ -1,14 +1,15 @@
 name: release
 
-# Builds the Windows programs and attaches them to a GitHub Release.
-# Push a tag such as v0.2.0, or start it by hand from the Actions tab.
+# Builds cs2clip.exe and attaches it to a GitHub Release, with a .sha256
+# file that the in-app updater checks. Push a tag such as v0.3.0 (it must
+# match the version in Cargo.toml), or start it by hand from the Actions tab.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to create, e.g. v0.2.0"
+        description: "Release tag to create, e.g. v0.3.0"
         required: true
 
 permissions:
@@ -26,27 +27,52 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: check the tag against Cargo.toml
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then TAG="${{ inputs.tag }}"; else TAG="${{ github.ref_name }}"; fi
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "tag $TAG does not match version $VERSION in Cargo.toml" >&2
+            exit 1
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "ASSET=cs2clip-$TAG-windows-x64.exe" >> "$GITHUB_ENV"
       - run: cargo build --release --all-features
       - run: cargo test --release --all-features --lib
-      - name: pack the zip
+      - name: copy the program
+        shell: bash
+        run: cp target/release/cs2clip.exe "$ASSET"
+
+      # Optional. Runs only when the repository has these secrets:
+      # WINDOWS_CERT_PFX (the code signing certificate as base64) and
+      # WINDOWS_CERT_PASSWORD. See docs/signing.md.
+      - name: sign
         shell: pwsh
+        env:
+          CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
-          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
-          $dir = "cs2clip-$tag-windows-x64"
-          New-Item -ItemType Directory -Path $dir | Out-Null
-          Copy-Item target/release/cs2clip-gui.exe, target/release/cs2clip.exe $dir
-          Copy-Item packaging/README-windows.txt "$dir/README.txt"
-          Copy-Item README.md "$dir/README.md"
-          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
-          "ZIP=$dir.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+          if (-not $env:CERT_PFX) { Write-Host "no signing certificate set, leaving the exe unsigned"; exit 0 }
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_PFX))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -like "*\x64\*" } | Sort-Object FullName -Descending | Select-Object -First 1
+          & $signtool.FullName sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com `
+            /f $pfx /p $env:CERT_PASSWORD $env:ASSET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item $pfx
+
+      - name: checksum
+        shell: bash
+        run: sha256sum "$ASSET" | tee "$ASSET.sha256"
       - name: publish the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ZIP" --clobber
+            gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber
             exit 0
           fi
           # GitHub only lets this token tag a commit that changes a workflow
@@ -61,5 +87,5 @@ jobs:
             fi
             target="$GITHUB_REF_NAME"
           fi
-          gh release create "$TAG" "$ZIP" --target "$target" \
-            --title "cs2clip $TAG" --notes-file packaging/README-windows.txt
+          gh release create "$TAG" "$ASSET" "$ASSET.sha256" --target "$target" \
+            --title "cs2clip $TAG" --notes-file packaging/release-notes.md

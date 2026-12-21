@@ -4,9 +4,9 @@ Finds the moments worth clipping in a Counter-Strike 2 demo: clutches, multikill
 
 It can also fetch the demos for you. Your new matchmaking and Premier matches are found through Steam and downloaded as soon as Valve has them, and FACEIT demos are picked up from your Downloads folder once you press Watch Demo.
 
-It is written in Rust and ships as two programs: `cs2clip-gui`, a desktop app, and `cs2clip`, a command line tool. Both read the same demos and the same settings file.
+It is written in Rust and ships as one Windows program, `cs2clip.exe`. Started with no command it opens the desktop app; started with a command (`cs2clip analyze match.dem`) it works on the command line. It also keeps itself up to date from the Releases page.
 
-![cs2clip-gui with the public Mirage test demo open](docs/screenshot.png)
+![cs2clip with the public Mirage test demo open](docs/screenshot.png)
 
 ## What works today
 
@@ -20,13 +20,22 @@ It is written in Rust and ships as two programs: `cs2clip-gui`, a desktop app, a
 | Sending commands to CS2 (`-netconport`) | Draft |
 | OBS control | Not written. Start and stop recording by hand or with a hotkey |
 | Downloading Valve demos | Written and tested with canned Steam replies. Not yet run against a real Steam client |
+| Updates from inside the app | Written and tested with canned GitHub replies. Needs the repository to be public |
 | FACEIT | FACEIT has closed its download API. The app watches your Downloads folder and imports each demo you download from the match room |
 
 ## Download
 
-Windows builds are on the [Releases page](https://github.com/Ozcanserifoglu/cs2-highlight-clipper/releases). Each release has a zip with `cs2clip-gui.exe` (the app), `cs2clip.exe` (the command line tool) and a short README. Unzip it anywhere and start `cs2clip-gui.exe`; there is no installer. The files are not signed yet, so Windows SmartScreen may ask you to confirm the first time.
+The Windows program is on the [Releases page](https://github.com/Ozcanserifoglu/cs2-highlight-clipper/releases): download `cs2clip-<version>-windows-x64.exe` and run it. There is no installer and nothing else to download.
 
-A new release is built by pushing a tag such as `v0.2.0`, or by running the `release` workflow by hand from the Actions tab.
+The program is not signed yet, so Windows SmartScreen may say it comes from an unknown publisher the first time. [docs/signing.md](docs/signing.md) explains what signing would take and how the release workflow uses a certificate once there is one.
+
+### Updates
+
+When the app starts, it asks GitHub for the latest release. If there is a newer one, a bar at the top offers **Update**: the app downloads the new program, checks it against the `.sha256` file published with it, puts it in place of the old one and asks you to restart. From the command line, `cs2clip update` does the same and `cs2clip update --check` only reports. Builds made with `cargo build` (debug) never check, and setting `CS2CLIP_NO_UPDATE` turns the check off. If GitHub cannot be reached, or the repository is private, the app says nothing.
+
+### Releasing
+
+Bump `version` in `Cargo.toml`, then push a tag such as `v0.3.0`, or run the `release` workflow by hand from the Actions tab with that tag. The workflow refuses a tag that does not match `Cargo.toml`, which keeps the updater from offering the same version again and again.
 
 ## Build from source
 
@@ -36,13 +45,13 @@ You need Rust (<https://rustup.rs>). Then:
 cargo build --release
 ```
 
-This builds both programs into `target/release/`: `cs2clip-gui` and `cs2clip` (`.exe` on Windows). To build only the command line tool, add `--no-default-features`.
+This builds `target/release/cs2clip` (`cs2clip.exe` on Windows). To build the command line alone, without the app, add `--no-default-features`.
 
-Every push runs CI on GitHub Actions. The Windows job uploads both `.exe` files as an artifact called `cs2clip-windows`, so on Windows you can download them from the run page instead of building.
+Every push runs CI on GitHub Actions. The Windows job also uploads the `.exe` as an artifact called `cs2clip-windows`.
 
 ## The app
 
-Start `cs2clip-gui` and drop a demo on the window, or press **Choose a demo file**. You can also pass a demo as the first argument, which lets you use the app as the "Open with" program for `.dem` files.
+Start `cs2clip` and drop a demo on the window, or press **Choose a demo file**. You can also pass a demo as the first argument, which lets you use the app as the "Open with" program for `.dem` files.
 
 The left column lists the players with their kill count. Pick one to see only their moments. Under it, **Highlights** switches clutches, multikills and peeks on and off, with a count next to each. **Other kills** adds single kills that are none of the three.
 
@@ -54,17 +63,16 @@ Set **Demo path on the PC that runs CS2** when you analyse a demo on one machine
 
 ## Downloading your matches
 
-Valve keeps matchmaking and Premier demos for about a month. To have them downloaded for you, give the app five things once. Open **My matches** in the app and fill in the form, or run `cs2clip account set`, which asks for each one and hides the secret ones while you type.
+Valve keeps matchmaking and Premier demos for about a month. To have them downloaded for you, give the app four things once. Open **My matches** in the app and fill in the form, or run `cs2clip account set`, which asks for each one and hides the secret ones while you type.
 
 1. A Steam Web API key. Make one at <https://steamcommunity.com/dev/apikey> while signed in to Steam. It asks for a domain name; any name works.
 2. Your SteamID64, the 17 digit number that starts with 7656119. Your Steam account details page shows it.
 3. A match history authentication code. Make it on Steam Support: pick Counter-Strike 2, then the match history option, and create the code. You can revoke it on the same page at any time.
 4. The share code of one recent match, `CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx`. The same Steam Support page shows the code of your latest match. The app only looks for matches after this one, and moves the code forward as it goes.
-5. boiler-writter, a small open source program (MIT) by the author of CS Demo Manager. Download it from <https://github.com/akiver/boiler-writter/releases>, unzip it anywhere and point the app at the program. Keep the other files from the zip next to it.
 
-Then press **Check for new matches**, or run `cs2clip fetch`. For each new match, the app asks Steam for the share code, asks boiler-writter for the demo link, downloads and unpacks the demo, and ranks its moments. The demos land in a `demos` folder next to `account.toml` unless you pick another one.
+Then press **Check for new matches**, or run `cs2clip fetch`. For each new match, the app gets the share code from the Steam Web API, asks Valve's Game Coordinator for the demo link, downloads and unpacks the demo, and ranks its moments. The demos land in a `demos` folder next to `account.toml` unless you pick another one.
 
-Steam has to be open and signed in on the same PC, because the demo link only comes from Valve's Game Coordinator, which talks to the Steam client. You do not give the app your Steam password, and it needs no second Steam account.
+Steam has to be open and signed in on the same PC, because the Game Coordinator only answers a running Steam client. The app talks to it the way CS2 does, through Valve's Steamworks library, which is built into the program. For the few seconds that takes, Steam shows you as playing Counter-Strike 2. You do not give the app your Steam password, and it needs no second Steam account.
 
 A match played a few minutes ago may not have a demo link yet. It stays in the list as waiting and the next check tries again. After 31 days it shows as expired.
 
@@ -205,9 +213,9 @@ CI (`.github/workflows/ci.yml`) runs rustfmt, clippy with warnings as errors and
 
 ## Not checked yet
 
-- A real run of the download flow. Every step after boiler-writter is tested on canned replies, but boiler-writter itself and a real Steam answer have not been tried. Neither has running it while CS2 is open.
+- A real run of the download flow. The Game Coordinator exchange and every step after it are tested on canned replies, but no real Steam client has answered yet. Neither has a run while CS2 is open.
+- The in-app update on a real release. It needs the repository to be public first.
 - The demo link format and its host. The app accepts any `http` or `https` link that Valve's reply carries.
-- How boiler-writter reports errors. The app shows its exit status and last line of output.
 - Whether `spec_player` and `-netconport` still work in today's CS2.
 - How far the `spotted` flag lags behind real sight. The 120 ms floor is a guess from one demo.
 - The app on Windows and macOS. It builds on Windows in CI, but nobody has used it there.
@@ -223,10 +231,13 @@ src/detect/       peeks, multikills and clutches, and their scores; reads only t
 src/plan.rs       moments to recording plan, console commands, ffmpeg
 src/record.rs     sends commands to the CS2 console (draft)
 src/download.rs   share codes and Steam Web API replies
-src/fetch/        account.toml, library.json, Steam scan, boiler-writter, download, unpacking, folder watch
+src/fetch/        account.toml, library.json, Steam scan, Game Coordinator, download, unpacking, folder watch
+vendor/steam/     Valve's steam_api64.dll, built into the Windows program
 src/config.rs     clipper.toml
-src/main.rs       cs2clip
-src/gui/          cs2clip-gui (egui)
+src/main.rs       starts the app or the command line
+src/cli.rs        the command line
+src/gui/          the desktop app (egui)
+src/update.rs     updates from GitHub Releases
 docs/             demo sources, screenshot
-packaging/        the README that goes into the Windows zip
+packaging/        release notes for GitHub Releases
 ```
