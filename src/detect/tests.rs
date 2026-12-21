@@ -293,3 +293,39 @@ fn speed_series_ignores_teleports() {
     let s = speed_series(&f.tl.tracks[0], RATE);
     assert!(s.iter().all(|(_, v)| *v < 200.0), "{s:?}");
 }
+
+#[test]
+fn second_kill_does_not_reuse_first_spray() {
+    let mut f = Fixture::new(3);
+    let k1 = clean_peek(&mut f, 0.0, 8);
+    let second = [620.0, 380.0, 0.0];
+    f.stand(2, 900, k1 + 40, second, [0.0, 0.0, 64.0 + 64.0]);
+    f.spotted(2, 0, k1 + 20, k1 + 40);
+    f.shot(0, k1 + 30, "ak47");
+    f.shot(0, k1 + 40, "ak47");
+    f.kill(0, 2, k1 + 40, "ak47", false);
+    let m = find_moments(&f.tl, &Config::default(), None);
+    let second_kill = m[0].kills.iter().find(|k| k.victim == 2).unwrap();
+    assert_eq!(second_kill.first_shot_tick, k1 + 30);
+    assert_eq!(second_kill.shots, 2);
+    assert_eq!(second_kill.reaction_ms, Some(156.0)); // 10 ticks
+}
+
+#[test]
+fn shooting_before_visible_is_prefire() {
+    let mut f = Fixture::new(2);
+    let k = clean_peek(&mut f, 0.0, 8);
+    // Victim only becomes visible 20 ticks after the (only) shot... move the shot earlier.
+    f.tl.shots.clear();
+    f.shot(0, k - 25, "ak47");
+    f.shot(0, k - 15, "ak47");
+    f.shot(0, k, "ak47");
+    for s in f.tl.tracks[1].iter_mut() {
+        s.spotted_by = if s.tick >= k - 5 { 1 } else { 0 };
+    }
+    let cfg = Config { include_non_peeks: true, ..Config::default() };
+    let a = &find_moments(&f.tl, &cfg, None)[0].kills[0];
+    assert!(a.prefire, "{a:#?}");
+    assert_eq!(a.reaction_ms, None);
+    assert!(a.tags.iter().any(|t| t == "pre-fire"));
+}

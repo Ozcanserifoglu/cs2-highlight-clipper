@@ -4,7 +4,9 @@
 //! - Pawn origin is `cell * 512 - 16384 + vec` per axis.
 //! - `m_angEyeAngles` comes out of source2-demo shifted by +180 degrees on
 //!   both pitch and yaw compared with what the game shows, so we subtract 180
-//!   and wrap.
+//!   and wrap (except the unset default 0.0).
+//! - `m_bSpottedByMask` bits are player slots (matches demoparser2's
+//!   `approximate_spotted_by`).
 //! - `userid` / `attacker` in game events are player slots, which equal the
 //!   controller entity index minus one.
 
@@ -153,7 +155,7 @@ impl Collector {
             let Ok(pawn) = ents.get_by_handle(handle as usize) else { continue };
             let Some(pos) = pawn_origin(pawn) else { continue };
             let (pitch, yaw) = match pawn.get_property("m_angEyeAngles") {
-                Ok(FieldValue::Vector3D(a)) => (wrap_deg(a[0] - 180.0), wrap_deg(a[1] - 180.0)),
+                Ok(FieldValue::Vector3D(a)) => (eye_angle(a[0]), eye_angle(a[1])),
                 _ => continue,
             };
             let health = prop_i64(pawn, "m_iHealth").unwrap_or(0).clamp(0, 255) as u8;
@@ -244,6 +246,12 @@ impl Collector {
         self.playback = Some((info.playback_ticks() as u32, info.playback_time()));
         Ok(())
     }
+}
+
+/// source2-demo yields eye angles shifted by +180; an exact 0.0 is the
+/// default before the angle is first networked and is not shifted.
+fn eye_angle(raw: f32) -> f32 {
+    if raw == 0.0 { 0.0 } else { wrap_deg(raw - 180.0) }
 }
 
 fn pawn_origin(pawn: &Entity) -> Option<[f32; 3]> {

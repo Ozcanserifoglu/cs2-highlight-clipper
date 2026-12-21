@@ -47,7 +47,10 @@ pub struct KillAnalysis {
     /// When the victim became visible to the attacker (None: never spotted,
     /// e.g. wallbang or through smoke).
     pub exposure_tick: Option<u32>,
+    /// Exposure -> first shot after it. None when unseen or pre-fired.
     pub reaction_ms: Option<f32>,
+    /// The attacker started shooting before the victim was visible.
+    pub prefire: bool,
     pub peak_speed: f32,
     pub shot_speed: f32,
     /// Time from near top speed to accurate speed before the shot.
@@ -71,7 +74,7 @@ pub struct Pov {
     pub role: PovRole,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PovRole {
     Killer,
@@ -191,7 +194,15 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
     }
     let k = kill.tick;
     let lookback = tl.ticks(cfg.lookback_s);
-    let window_start = k.saturating_sub(lookback);
+    // A fight starts after the attacker's previous kill: a spray that killed
+    // someone else first must not count as this kill's reaction or peek.
+    let prev_kill = tl
+        .kills
+        .iter()
+        .filter(|o| o.attacker == kill.attacker && o.tick < k && o.victim != kill.attacker)
+        .map(|o| o.tick)
+        .max();
+    let window_start = k.saturating_sub(lookback).max(prev_kill.map_or(0, |t| t + 1));
 
     // 1. Burst of shots that ends in this kill.
     let chain_gap = tl.ticks(cfg.shot_chain_gap_s);
@@ -217,7 +228,22 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
 
     // 2. When did the victim become visible to the attacker?
     let exposure = exposure_tick(tl, kill.victim, kill.attacker, window_start, k);
-    let reaction_ms = exposure.map(|e| tl.seconds(first_shot.saturating_sub(e) as f32) * 1000.0);
+    // Spotting is re-checked every few ticks, so allow a little lag. Shooting
+    // clearly before the victim was visible is a pre-fire: no reaction time.
+    let spot_lag = tl.ticks(0.06).max(2);
+    let prefire = exposure.is_some_and(|e| first_shot + spot_lag < e);
+    let reaction_shot = match exposure {
+        Some(e) if !prefire => burst
+            .iter()
+            .copied()
+            .find(|&t| t >= first_shot && t + spot_lag >= e)
+            .unwrap_or(first_shot),
+        _ => first_shot,
+    };
+    let reaction_ms = match exposure {
+        Some(e) if !prefire => Some(tl.seconds(reaction_shot.saturating_sub(e) as f32) * 1000.0),
+        _ => None,
+    };
 
     // 3. Movement before the first shot.
     let max_speed = weapons::max_speed(&kill.weapon);
@@ -238,7 +264,7 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
     let aim_tick = exposure.unwrap_or(first_shot.saturating_sub(tl.ticks(0.25)));
     let a_at_exp = tl.sample_at(kill.attacker, aim_tick, MAX_SAMPLE_GAP);
     let v_at_exp = tl.sample_at(kill.victim, aim_tick, MAX_SAMPLE_GAP);
-    let a_at_shot = tl.sample_at(kill.attacker, first_shot, MAX_SAMPLE_GAP);
+    let a_at_shot = tl.sample_at(kill.attacker, reaction_shot, MAX_SAMPLE_GAP);
     let aim_error_deg = match (a_at_exp, v_at_exp) {
         (Some(a), Some(v)) => Some(aim_error(a, v)),
         _ => None,
@@ -257,9 +283,11 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
     } else {
         0.0
     };
-    let reaction = reaction_ms
-        .map(|ms| unlerp(ms, cfg.reaction_worst_ms, cfg.reaction_best_ms))
-        .unwrap_or(0.3);
+    let reaction = match reaction_ms {
+        Some(ms) => unlerp(ms, cfg.reaction_worst_ms, cfg.reaction_best_ms),
+        None if prefire => 0.6,
+        None => 0.3,
+    };
     let crosshair = aim_error_deg.map(|d| unlerp(d, cfg.aim_worst_deg, cfg.aim_best_deg)).unwrap_or(0.3);
     let flick = match (flick_deg, reaction_ms) {
         (Some(f), Some(r)) if f >= 25.0 && r <= 300.0 => 0.9 * (f / 60.0).min(1.0),
@@ -296,6 +324,9 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
     if reaction_ms.is_some_and(|ms| ms <= 200.0) {
         tags.push("fast reaction");
     }
+    if prefire {
+        tags.push("pre-fire");
+    }
     if kill.penetrated {
         tags.push("wallbang");
     }
@@ -320,6 +351,7 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
         first_shot_tick: first_shot,
         exposure_tick: exposure,
         reaction_ms: reaction_ms.map(|x| x.round()),
+        prefire,
         peak_speed: peak.round(),
         shot_speed: shot_speed.round(),
         stop_ms: stop_ms.map(|x| x.round()),

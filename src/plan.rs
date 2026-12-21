@@ -44,7 +44,7 @@ impl Default for RecordTemplates {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PovRecording {
     pub file: String,
     pub role: PovRole,
@@ -58,7 +58,7 @@ pub struct PovRecording {
     pub console: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClipPlan {
     pub id: String,
     pub rank: usize,
@@ -73,7 +73,7 @@ pub struct ClipPlan {
     pub ffmpeg_sequence: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecordingPlan {
     pub demo: String,
     pub map: String,
@@ -81,6 +81,9 @@ pub struct RecordingPlan {
     pub load_console: Vec<String>,
     pub clips: Vec<ClipPlan>,
 }
+
+/// Same as [`RecordingPlan`]; the name used when reading a plan back from disk.
+pub type RecordingPlanFile = RecordingPlan;
 
 pub fn build_plan(tl: &Timeline, moments: &[Moment], demo_path_on_pc: &str, t: &RecordTemplates) -> RecordingPlan {
     let clips = moments.iter().map(|m| clip_plan(tl, m, t)).collect();
