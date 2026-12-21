@@ -399,15 +399,21 @@ pub fn run() -> Result<ExitCode> {
             let usual = best::usual_level(&scores);
             let since = days.map(|d| now_secs().saturating_sub(d * 86_400));
             let picks = best::pick(&all, top, since, &kind);
+            // Without a player in account.toml every player's moments count.
+            let whose = if all.iter().any(|c| c.player.is_some()) {
+                "your"
+            } else {
+                "the"
+            };
             match usual {
                 Some(u) => println!(
-                    "{} moments in {} matches; your usual level is {:.0} (better than 3 in 4 of your moments)\n",
+                    "{} moments in {} matches; {whose} usual level is {:.0} (better than 3 in 4 of the moments)\n",
                     all.len(),
                     lib.entries.len(),
                     u
                 ),
                 None => println!(
-                    "{} moments so far; analyse a few more matches to see your usual level\n",
+                    "{} moments so far; analyse a few more matches to see {whose} usual level\n",
                     all.len()
                 ),
             }
