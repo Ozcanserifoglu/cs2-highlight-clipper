@@ -1,1 +1,7 @@
 /target
+# Demo files are big and hold other players' names; keep them out of git.
+*.dem
+*.dem.gz
+*.dem.bz2
+/demos/
+clipper.local.toml

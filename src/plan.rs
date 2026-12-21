@@ -1,0 +1,204 @@
+//! Turns ranked moments into a recording plan: which tick range to record
+//! from whose eyes, the CS2 console commands to get there, and the ffmpeg
+//! commands to put the POVs together.
+//!
+//! The console commands are templates (see [`RecordTemplates`]) because they
+//! still need to be checked in the real game; they can be changed in
+//! `clipper.toml` without touching code.
+
+use serde::{Deserialize, Serialize};
+
+use crate::detect::{Moment, PovRole};
+use crate::model::Timeline;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordTemplates {
+    /// Sent once to load the demo. `{demo}` is the demo path on the PC.
+    pub load: Vec<String>,
+    /// Sent before each POV. Placeholders: `{tick}`, `{name}`, `{steamid}`,
+    /// `{accountid}`, `{slot}`, `{userid}`.
+    pub before_pov: Vec<String>,
+    /// Sent to start playback once the POV is set.
+    pub play: Vec<String>,
+    /// Sent after the POV is recorded.
+    pub after_pov: Vec<String>,
+    /// Seconds to rewind before the clip start so the game has time to settle.
+    pub settle_s: f32,
+}
+
+impl Default for RecordTemplates {
+    fn default() -> Self {
+        RecordTemplates {
+            load: vec!["playdemo \"{demo}\"".into()],
+            before_pov: vec![
+                "demo_pause".into(),
+                "demo_gototick {tick}".into(),
+                "spec_mode 2".into(),
+                "spec_player \"{name}\"".into(),
+            ],
+            play: vec!["demo_resume".into()],
+            after_pov: vec!["demo_pause".into()],
+            settle_s: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PovRecording {
+    pub file: String,
+    pub role: PovRole,
+    pub name: String,
+    pub steamid: u64,
+    /// Tick to jump to (clip start minus settle time).
+    pub goto_tick: u32,
+    pub start_tick: u32,
+    pub end_tick: u32,
+    pub seconds: f32,
+    pub console: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ClipPlan {
+    pub id: String,
+    pub rank: usize,
+    pub score: f32,
+    pub round: Option<u32>,
+    pub attacker: String,
+    pub summary: String,
+    pub povs: Vec<PovRecording>,
+    /// Killer and victim side by side.
+    pub ffmpeg_side_by_side: Option<String>,
+    /// Killer POV, then each victim POV, one after another.
+    pub ffmpeg_sequence: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecordingPlan {
+    pub demo: String,
+    pub map: String,
+    pub tick_rate: f32,
+    pub load_console: Vec<String>,
+    pub clips: Vec<ClipPlan>,
+}
+
+pub fn build_plan(tl: &Timeline, moments: &[Moment], demo_path_on_pc: &str, t: &RecordTemplates) -> RecordingPlan {
+    let clips = moments.iter().map(|m| clip_plan(tl, m, t)).collect();
+    RecordingPlan {
+        demo: demo_path_on_pc.to_string(),
+        map: tl.map.clone(),
+        tick_rate: tl.tick_rate,
+        load_console: t.load.iter().map(|l| l.replace("{demo}", demo_path_on_pc)).collect(),
+        clips,
+    }
+}
+
+fn clip_plan(tl: &Timeline, m: &Moment, t: &RecordTemplates) -> ClipPlan {
+    let id = format!(
+        "{:02}_r{}_{}_{}",
+        m.rank,
+        m.round.unwrap_or(0),
+        safe_name(&m.attacker_name),
+        m.kills[0].tick
+    );
+    let settle = tl.ticks(t.settle_s);
+    let povs: Vec<PovRecording> = m
+        .povs
+        .iter()
+        .map(|p| {
+            // A victim's eyes are only worth recording until shortly after they die.
+            let end_tick = match p.role {
+                PovRole::Killer => m.end_tick,
+                PovRole::Victim => m
+                    .kills
+                    .iter()
+                    .find(|k| k.victim == p.slot)
+                    .map(|k| (k.tick + tl.ticks(1.0)).min(m.end_tick))
+                    .unwrap_or(m.end_tick),
+            };
+            let goto_tick = m.start_tick.saturating_sub(settle);
+            let vars = |line: &String| {
+                line.replace("{tick}", &goto_tick.to_string())
+                    .replace("{name}", &p.name.replace('"', ""))
+                    .replace("{steamid}", &p.steamid.to_string())
+                    .replace("{accountid}", &(p.steamid & 0xffff_ffff).to_string())
+                    .replace("{slot}", &p.slot.to_string())
+                    .replace("{userid}", &p.slot.to_string())
+            };
+            let mut console: Vec<String> = t.before_pov.iter().map(vars).collect();
+            console.extend(t.play.iter().map(vars));
+            console.extend(t.after_pov.iter().map(vars));
+            let role = match p.role {
+                PovRole::Killer => "killer",
+                PovRole::Victim => "victim",
+            };
+            PovRecording {
+                file: format!("{id}_{role}_{}.mp4", safe_name(&p.name)),
+                role: p.role,
+                name: p.name.clone(),
+                steamid: p.steamid,
+                goto_tick,
+                start_tick: m.start_tick,
+                end_tick,
+                seconds: tl.seconds((end_tick - goto_tick) as f32),
+                console,
+            }
+        })
+        .collect();
+
+    let ffmpeg_side_by_side = (povs.len() >= 2).then(|| {
+        format!(
+            "ffmpeg -i \"{}\" -i \"{}\" -filter_complex \"[0:v]scale=960:-2[a];[1:v]scale=960:-2,tpad=stop_mode=clone:stop_duration=30[b];[a][b]hstack=inputs=2:shortest=1[v]\" -map \"[v]\" -map 0:a? -c:v libx264 -crf 18 \"{id}_side_by_side.mp4\"",
+            povs[0].file, povs[1].file
+        )
+    });
+    let inputs: String = povs.iter().map(|p| format!("-i \"{}\" ", p.file)).collect();
+    let streams: String = (0..povs.len()).map(|i| format!("[{i}:v]")).collect();
+    let ffmpeg_sequence = format!(
+        "ffmpeg {inputs}-filter_complex \"{streams}concat=n={}:v=1:a=0[v]\" -map \"[v]\" -c:v libx264 -crf 18 \"{id}_sequence.mp4\"",
+        povs.len()
+    );
+
+    let k = &m.kills[0];
+    let summary = format!(
+        "{} {}k with {} ({})",
+        m.attacker_name,
+        m.kills.len(),
+        k.weapon,
+        k.tags.join(", ")
+    );
+
+    ClipPlan {
+        id,
+        rank: m.rank,
+        score: m.score,
+        round: m.round,
+        attacker: m.attacker_name.clone(),
+        summary,
+        povs,
+        ffmpeg_side_by_side,
+        ffmpeg_sequence,
+    }
+}
+
+fn safe_name(s: &str) -> String {
+    let out: String = s
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let trimmed = out.trim_matches('_');
+    if trimmed.is_empty() { "player".into() } else { trimmed.chars().take(24).collect() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_names() {
+        assert_eq!(safe_name("Подсосник blick'a"), "blick_a");
+        assert_eq!(safe_name("<3"), "3");
+        assert_eq!(safe_name("ΩΩ"), "player");
+        assert_eq!(safe_name("s1mple"), "s1mple");
+    }
+}
