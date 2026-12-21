@@ -1,6 +1,10 @@
 # cs2-highlight-clipper
 
-Finds the moments worth clipping in a Counter-Strike 2 demo: clutches, multikills and good peeks. Each one gets a score from 0 to 100, all three kinds share one ranked list, and every moment comes with a recording plan. The plan films it from the killer's eyes, and from the victim's eyes too when the shot was good enough to watch twice.
+Finds the moments worth clipping in a Counter-Strike 2 demo: clutches, multikills and good peeks. Each one gets a score from 0 to 100, all three kinds share one ranked list, and every moment is filmed from the killer's eyes, and from the victim's eyes too when the shot was good enough to watch twice.
+
+It then records them. CS2 plays the demo while OBS records each view, and ffmpeg turns the recordings into finished videos: the full clip, killer and victim side by side, and a 9:16 cut for TikTok, Shorts and Reels with the player, the moment and its score written on it. Across all your matches it picks your best moments, marks the ones above your usual level, and joins them into a montage.
+
+Everything runs on your own PC. Nothing is uploaded, there is no account to make and no limit on clips.
 
 It can also fetch the demos for you. Your new matchmaking and Premier matches are found through Steam and downloaded as soon as Valve has them, and FACEIT demos are picked up from your Downloads folder once you press Watch Demo.
 
@@ -17,8 +21,10 @@ It is written in Rust and ships as one Windows program, `cs2clip.exe`. Started w
 | Clutches (1v1 to 1v5) and multikills | Works on the same tests and demo. Round winners come from the demo's `round_end` event |
 | Desktop app | Works on Linux. Builds on Windows in CI; nobody has clicked through it there yet |
 | Recording plan (ticks, POVs, CS2 console commands, ffmpeg) | Works. The console commands have not been tried in the game |
-| Sending commands to CS2 (`-netconport`) | Draft |
-| OBS control | Not written. Start and stop recording by hand or with a hotkey |
+| Sending commands to CS2 (`-netconport`) | Written, not yet tried against today's CS2 |
+| OBS control (obs-websocket 5) | Works against a test server that speaks the protocol. Not yet run with a real OBS |
+| Finished videos with ffmpeg (full, side by side, vertical, captions, montage) | Works, tested with the real ffmpeg on generated video |
+| Your best across matches, usual level, montage plan | Works, tested on the public demo |
 | Downloading Valve demos | Written and tested with canned Steam replies. Not yet run against a real Steam client |
 | Updates from inside the app | Written and tested with canned GitHub replies. Needs the repository to be public |
 | FACEIT | FACEIT has closed its download API. The app watches your Downloads folder and imports each demo you download from the match room |
@@ -61,6 +67,58 @@ Tick the moments you want (or press **Tick top 5**) and press **Save plan** to w
 
 Set **Demo path on the PC that runs CS2** when you analyse a demo on one machine and record on another. The `playdemo` command uses that path.
 
+## Recording the clips
+
+You need three things on the PC that runs CS2:
+
+1. OBS 28 or newer, with the WebSocket server on (Tools > WebSocket Server Settings). Set OBS to capture the game, as you would for any recording.
+2. The launch option `-netconport 2121` for CS2 (Steam: Counter-Strike 2 > Properties > Launch options). The app sends console commands to CS2 through that port.
+3. ffmpeg on PATH (<https://ffmpeg.org/download.html>), or its path under `[finish]` in `clipper.toml`.
+
+In the app, fill in the **Recording** box on the My matches screen (the OBS address and password, and where the videos go) and press **Test OBS**. Then open a demo, tick moments and press **Record**. The app loads the demo in CS2, and for each view it jumps to the right tick, switches to that player, starts OBS, plays the moment and stops OBS. When the last view is done it makes the videos.
+
+From the command line:
+
+```
+cs2clip plan match.dem -p YourName -n 5 -o plan.json
+cs2clip record plan.json --obs --obs-password <password>
+```
+
+The password can also come from `CS2CLIP_OBS_PASSWORD`, so it stays out of your shell history. The recordings and videos go to a `clips` folder next to the plan, or to `--out`.
+
+For each moment you get:
+
+| File | What it is |
+|---|---|
+| `<moment>.mp4` | 1920x1080, the killer's view and then each victim's |
+| `<moment>_side_by_side.mp4` | Killer left, victim right, lined up by tick so both show the same instant |
+| `<moment>_vertical.mp4` | 1080x1920. Killer on top and victim below, or the killer's view over a blurred copy of itself when there is no victim |
+
+Each video carries a caption with the player, the moment and the score. Turn it off, pick other formats or another font under `[finish]` in `clipper.toml`:
+
+```toml
+[finish]
+formats = ["sequence", "vertical"]
+caption = true
+font = "C:/Windows/Fonts/segoeuib.ttf"
+crf = 18
+```
+
+Without `--obs`, `cs2clip record` prints when to start and stop your own recording and the file name to save it under. Put the files in the clips folder and run `cs2clip finish <folder>` to make the videos. `finish` also redoes the videos after you change the settings, without recording again.
+
+## Your best across matches
+
+Each analysed match keeps its moments next to the demo, so the app can rank all of them together. The **Your best** card on the My matches screen lists your top five and marks with a `+` the ones above your usual level, which is the score three in four of your moments stay under. It needs at least eight moments to say what usual is. **Record a montage** records those moments and joins them into one video, best one last, in both the wide and the vertical format.
+
+From the command line:
+
+```
+cs2clip best                       # your 10 best moments so far
+cs2clip best --days 30 -k clutch   # best clutches of the last month
+cs2clip best -n 8 -o montage.json  # a montage plan
+cs2clip record montage.json --obs  # record it; montage.mp4 and montage_vertical.mp4 come out
+```
+
 ## Downloading your matches
 
 Valve keeps matchmaking and Premier demos for about a month. To have them downloaded for you, give the app four things once. Open **My matches** in the app and fill in the form, or run `cs2clip account set`, which asks for each one and hides the secret ones while you type.
@@ -99,6 +157,9 @@ cs2clip analyze match.dem -k clutch,multikill     # only clutches and multikills
 cs2clip analyze match.dem --all --json out.json   # every gun kill, also as JSON
 cs2clip plan match.dem -p YourName -n 5 -o plan.json --demo-path-on-pc "C:\demos\match.dem"
 cs2clip record plan.json --dry-run                # print what would go to CS2
+cs2clip record plan.json --obs                    # record with OBS and make the videos
+cs2clip finish clips                              # make the videos again from the recordings
+cs2clip best -n 10 -o montage.json                # best moments across matches, as a montage plan
 cs2clip sharecode CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx
 cs2clip account set                               # Steam details for downloads (asks for each)
 cs2clip account                                   # what is set, secrets hidden
@@ -188,15 +249,17 @@ aim = 0.3
 settle_s = 2.0
 ```
 
-## Recording (draft)
+## Console commands
 
-For each moment the plan gives the tick to jump to, whose eyes to watch, how long to record, the console commands, and ffmpeg commands. When a victim view is planned, one ffmpeg command puts the killer and the first victim side by side. The other plays all the views one after another.
-
-`cs2clip record` sends those commands over TCP when CS2 runs with the launch option `-netconport 2121`. This has not been tried against the current game. The default commands are `playdemo`, `demo_gototick`, `spec_mode`, `spec_player`, `demo_resume` and `demo_pause`, and the `[record]` section of `clipper.toml` can replace any of them.
+The plan holds, for each moment, the tick to jump to, whose eyes to watch, how long to record and the console commands. The defaults are `playdemo`, `demo_gototick`, `spec_mode`, `spec_player`, `demo_resume` and `demo_pause`, and the `[record]` section of `clipper.toml` can replace any of them. These commands have not been tried against the current game yet, so expect to adjust them on the first run.
 
 ## Where demos come from
 
 [docs/demo-sources.md](docs/demo-sources.md) covers each source, what it needs and what can be automated, with links.
+
+## Other tools
+
+[docs/competitors.md](docs/competitors.md) compares this app with Allstar, Leetify, Scope.gg, Medal, clipforge and others: what each costs, what players complain about, and why the three features above were built first.
 
 ## Tests
 
@@ -217,6 +280,8 @@ CI (`.github/workflows/ci.yml`) runs rustfmt, clippy with warnings as errors and
 - The in-app update on a real release. It needs the repository to be public first.
 - The demo link format and its host. The app accepts any `http` or `https` link that Valve's reply carries.
 - Whether `spec_player` and `-netconport` still work in today's CS2.
+- A recording with a real OBS. The client is tested against a fake server that follows the obs-websocket 5 protocol, including its password check.
+- How long CS2 needs after `playdemo` (20 s) and after `demo_gototick` (2 s) before recording starts.
 - How far the `spotted` flag lags behind real sight. The 120 ms floor is a guess from one demo.
 - The app on Windows and macOS. It builds on Windows in CI, but nobody has used it there.
 - The score weights, which have seen a single demo.
@@ -229,7 +294,10 @@ src/parse.rs      demo to Timeline (source2-demo)
 src/model.rs      Timeline: players, tick samples, kills, shots, rounds
 src/detect/       peeks, multikills and clutches, and their scores; reads only the Timeline, tested on fake data
 src/plan.rs       moments to recording plan, console commands, ffmpeg
-src/record.rs     sends commands to the CS2 console (draft)
+src/record.rs     drives CS2 and OBS through a plan
+src/obs.rs        obs-websocket 5 client
+src/finish.rs     ffmpeg: full, side by side, vertical, captions, montage
+src/best.rs       best moments across the library, usual level, montage plan
 src/download.rs   share codes and Steam Web API replies
 src/fetch/        account.toml, library.json, Steam scan, Game Coordinator, download, unpacking, folder watch
 vendor/steam/     Valve's steam_api64.dll, built into the Windows program
@@ -238,6 +306,6 @@ src/main.rs       starts the app or the command line
 src/cli.rs        the command line
 src/gui/          the desktop app (egui)
 src/update.rs     updates from GitHub Releases
-docs/             demo sources, screenshot
+docs/             demo sources, other tools, screenshot
 packaging/        release notes for GitHub Releases
 ```
