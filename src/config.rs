@@ -34,6 +34,10 @@ pub struct Config {
     /// Reaction time (enemy visible -> first shot) mapped to 1.0 .. 0.0.
     pub reaction_best_ms: f32,
     pub reaction_worst_ms: f32,
+    /// Measured reactions shorter than this are not believed: the spotted
+    /// flag lags behind real line of sight, so they get `reaction_untrusted_score`.
+    pub reaction_floor_ms: f32,
+    pub reaction_untrusted_score: f32,
     /// Crosshair error when the enemy appears, mapped to 1.0 .. 0.0.
     pub aim_best_deg: f32,
     pub aim_worst_deg: f32,
@@ -79,6 +83,8 @@ impl Default for Config {
             multikill_bonus: 8.0,
             reaction_best_ms: 150.0,
             reaction_worst_ms: 700.0,
+            reaction_floor_ms: 120.0,
+            reaction_untrusted_score: 0.5,
             aim_best_deg: 2.0,
             aim_worst_deg: 20.0,
             stop_best_ms: 80.0,

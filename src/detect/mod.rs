@@ -49,6 +49,9 @@ pub struct KillAnalysis {
     pub exposure_tick: Option<u32>,
     /// Exposure -> first shot after it. None when unseen or pre-fired.
     pub reaction_ms: Option<f32>,
+    /// False when `reaction_ms` is too short to be a real reaction (see
+    /// `Config::reaction_floor_ms`). It is then scored as unknown.
+    pub reaction_trusted: bool,
     /// The attacker started shooting before the victim was visible.
     pub prefire: bool,
     pub peak_speed: f32,
@@ -239,8 +242,16 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
     }
     let shots = shots.max(1);
 
-    // 2. When did the victim become visible to the attacker?
-    let exposure = exposure_tick(tl, kill.victim, kill.attacker, window_start, k);
+    // 2. When did the two players first see each other? Line of sight works
+    // both ways, but the game sets each direction's spotted flag on its own
+    // schedule, so the earlier of the two is closer to the real moment.
+    let exposure = [
+        exposure_tick(tl, kill.victim, kill.attacker, window_start, k),
+        exposure_tick(tl, kill.attacker, kill.victim, window_start, k),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
     // Spotting is re-checked every few ticks, so allow a little lag. Shooting
     // clearly before the victim was visible is a pre-fire: no reaction time.
     let spot_lag = tl.ticks(0.06).max(2);
@@ -257,6 +268,10 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
         Some(e) if !prefire => Some(tl.seconds(reaction_shot.saturating_sub(e) as f32) * 1000.0),
         _ => None,
     };
+    // Nobody reacts in under ~120 ms. A shorter time means the spotted flag
+    // came late (or the enemy walked into a held crosshair), so the number
+    // says nothing about reaction speed.
+    let reaction_trusted = reaction_ms.is_some_and(|ms| ms >= cfg.reaction_floor_ms);
 
     // 3. Movement before the first shot.
     let max_speed = weapons::max_speed(&kill.weapon);
@@ -300,7 +315,8 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
         0.0
     };
     let reaction = match reaction_ms {
-        Some(ms) => unlerp(ms, cfg.reaction_worst_ms, cfg.reaction_best_ms),
+        Some(ms) if reaction_trusted => unlerp(ms, cfg.reaction_worst_ms, cfg.reaction_best_ms),
+        Some(_) => cfg.reaction_untrusted_score,
         None if prefire => 0.6,
         None => 0.3,
     };
@@ -308,7 +324,9 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
         .map(|d| unlerp(d, cfg.aim_worst_deg, cfg.aim_best_deg))
         .unwrap_or(0.3);
     let flick = match (flick_deg, reaction_ms) {
-        (Some(f), Some(r)) if f >= 25.0 && r <= 300.0 => 0.9 * (f / 60.0).min(1.0),
+        (Some(f), Some(r)) if reaction_trusted && f >= 25.0 && r <= 300.0 => {
+            0.9 * (f / 60.0).min(1.0)
+        }
         _ => 0.0,
     };
     let aim = crosshair.max(flick);
@@ -341,7 +359,7 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
     } else if flick > crosshair {
         tags.push("flick");
     }
-    if reaction_ms.is_some_and(|ms| ms <= 200.0) {
+    if reaction_trusted && reaction_ms.is_some_and(|ms| ms <= 200.0) {
         tags.push("fast reaction");
     }
     if prefire {
@@ -371,6 +389,7 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
         first_shot_tick: first_shot,
         exposure_tick: exposure,
         reaction_ms: reaction_ms.map(|x| x.round()),
+        reaction_trusted,
         prefire,
         peak_speed: peak.round(),
         shot_speed: shot_speed.round(),

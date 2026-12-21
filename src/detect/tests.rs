@@ -318,7 +318,7 @@ fn player_filter_keeps_only_their_kills() {
 fn unseen_victim_has_no_exposure() {
     let mut f = Fixture::new(2);
     clean_peek(&mut f, 0.0, 8);
-    for s in f.tl.tracks[1].iter_mut() {
+    for s in f.tl.tracks.iter_mut().flatten() {
         s.spotted_by = 0;
     }
     let a = &find_moments(&f.tl, &Config::default(), None)[0].kills[0];
@@ -374,4 +374,34 @@ fn shooting_before_visible_is_prefire() {
     assert!(a.prefire, "{a:#?}");
     assert_eq!(a.reaction_ms, None);
     assert!(a.tags.iter().any(|t| t == "pre-fire"));
+}
+
+#[test]
+fn reaction_under_the_floor_is_not_trusted() {
+    let mut f = Fixture::new(2);
+    clean_peek(&mut f, 0.0, 2); // 5 ticks after the spotted flag: 78 ms
+    let a = &find_moments(&f.tl, &Config::default(), None)[0].kills[0];
+    assert_eq!(a.reaction_ms, Some(78.0));
+    assert!(!a.reaction_trusted);
+    assert_eq!(
+        a.breakdown.reaction,
+        Config::default().reaction_untrusted_score
+    );
+    assert!(!a.tags.iter().any(|t| t == "fast reaction"), "{a:#?}");
+}
+
+#[test]
+fn exposure_takes_the_earlier_spotted_direction() {
+    let mut f = Fixture::new(2);
+    let k = clean_peek(&mut f, 0.0, 8);
+    // The attacker's flag on the victim comes 6 ticks late; the victim saw
+    // the attacker on time, so the reaction is measured from that.
+    for s in f.tl.tracks[1].iter_mut() {
+        if s.tick < k - 5 {
+            s.spotted_by = 0;
+        }
+    }
+    let a = &find_moments(&f.tl, &Config::default(), None)[0].kills[0];
+    assert_eq!(a.reaction_ms, Some(172.0));
+    assert!(a.reaction_trusted);
 }
