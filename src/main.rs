@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 
-use cs2_clipper::config::Config;
+use cs2_clipper::config::{Config, Settings};
 use cs2_clipper::detect::{Moment, find_moments};
 use cs2_clipper::model::Timeline;
-use cs2_clipper::plan::{RecordTemplates, build_plan};
+use cs2_clipper::plan::build_plan;
 use cs2_clipper::{download, parse, record};
 
 #[derive(Parser)]
@@ -89,24 +89,13 @@ enum Cmd {
     Config,
 }
 
-#[derive(serde::Deserialize, Default)]
-#[serde(default)]
-struct FileConfig {
-    #[serde(flatten)]
-    detect: Config,
-    record: RecordTemplates,
-}
-
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let file_cfg: FileConfig = match &cli.config {
-        Some(p) => toml::from_str(
-            &std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?,
-        )
-        .with_context(|| format!("parsing {}", p.display()))?,
-        None => FileConfig::default(),
+    let file_cfg = match &cli.config {
+        Some(p) => Settings::load(p)?,
+        None => Settings::default(),
     };
-    let cfg = file_cfg.detect;
+    let cfg = file_cfg.detect.clone();
 
     match cli.cmd {
         Cmd::Players { demo } => {
@@ -207,13 +196,7 @@ fn main() -> Result<()> {
                 m.match_id, m.outcome_id, m.token
             );
         }
-        Cmd::Config => {
-            println!("{}", cfg.to_toml());
-            println!(
-                "[record]\n{}",
-                toml::to_string_pretty(&RecordTemplates::default())?
-            );
-        }
+        Cmd::Config => print!("{}", file_cfg.to_toml()),
     }
     Ok(())
 }

@@ -6,6 +6,33 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::plan::RecordTemplates;
+
+/// Everything a `clipper.toml` can hold: detection thresholds at the top
+/// level and console command templates under `[record]`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    #[serde(flatten)]
+    pub detect: Config,
+    pub record: RecordTemplates,
+}
+
+impl Settings {
+    pub fn load(path: &Path) -> Result<Settings> {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    pub fn to_toml(&self) -> String {
+        let mut out = self.detect.to_toml();
+        out.push_str("\n[record]\n");
+        out.push_str(&toml::to_string_pretty(&self.record).expect("templates serialize"));
+        out
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -116,6 +143,14 @@ mod tests {
         assert_eq!(c.weights.aim, 0.5);
         assert_eq!(c.weights.movement, Weights::default().movement);
         assert_eq!(c.lookback_s, Config::default().lookback_s);
+    }
+
+    #[test]
+    fn settings_roundtrip() {
+        let s = Settings::default();
+        let back: Settings = toml::from_str(&s.to_toml()).unwrap();
+        assert_eq!(back.record.load, s.record.load);
+        assert_eq!(back.detect.reaction_floor_ms, s.detect.reaction_floor_ms);
     }
 
     #[test]
