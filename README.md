@@ -1,4 +1,6 @@
-# cs2-highlight-clipper
+# CS Clipper
+
+<https://csclipper.com>
 
 Finds the moments worth clipping in a Counter-Strike 2 demo: clutches, multikills and good peeks. Each one gets a score from 0 to 100, all three kinds share one ranked list, and every moment is filmed from the killer's eyes, and from the victim's eyes too when the shot was good enough to watch twice.
 
@@ -8,9 +10,9 @@ Everything runs on your own PC. Nothing is uploaded, there is no account to make
 
 It can also fetch the demos for you. Your new matchmaking and Premier matches are found through Steam and downloaded as soon as Valve has them, and FACEIT demos are picked up from your Downloads folder once you press Watch Demo.
 
-It is written in Rust and ships as one Windows program, `cs2clip.exe`. Started with no command it opens the desktop app; started with a command (`cs2clip analyze match.dem`) it works on the command line. It also keeps itself up to date from the Releases page.
+CS Clipper is written in Rust and ships as one Windows program, `cs2clip.exe`. Started with no command it opens the desktop app; started with a command (`cs2clip analyze match.dem`) it works on the command line. It also keeps itself up to date from the Releases page.
 
-![cs2clip with the public Mirage test demo open](docs/screenshot.png)
+![CS Clipper with the public Mirage test demo open](docs/screenshot.png)
 
 ## What works today
 
@@ -31,7 +33,7 @@ It is written in Rust and ships as one Windows program, `cs2clip.exe`. Started w
 
 ## Download
 
-The Windows program is on the [Releases page](https://github.com/Ozcanserifoglu/cs2-highlight-clipper/releases): download `cs2clip-<version>-windows-x64.exe` and run it. There is no installer and nothing else to download.
+Get it from <https://csclipper.com>, or from the [Releases page](https://github.com/Ozcanserifoglu/cs2-highlight-clipper/releases): download `cs2clip-<version>-windows-x64.exe` and run it. There is no installer and nothing else to download.
 
 The program is not signed yet, so Windows SmartScreen may say it comes from an unknown publisher the first time. [docs/signing.md](docs/signing.md) explains what signing would take and how the release workflow uses a certificate once there is one.
 

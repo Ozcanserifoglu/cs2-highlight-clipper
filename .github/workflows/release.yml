@@ -88,4 +88,4 @@ jobs:
             target="$GITHUB_REF_NAME"
           fi
           gh release create "$TAG" "$ASSET" "$ASSET.sha256" --target "$target" \
-            --title "cs2clip $TAG" --notes-file packaging/release-notes.md
+            --title "CS Clipper $TAG" --notes-file packaging/release-notes.md

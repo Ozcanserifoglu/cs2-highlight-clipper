@@ -367,7 +367,7 @@ impl ClipperApp {
         ui.horizontal(|ui| {
             ui.add_space(6.0);
             ui.label(RichText::new(icon::CROSSHAIR).size(22.0).color(ACCENT));
-            ui.label(RichText::new("cs2clip").size(19.0).strong());
+            ui.label(RichText::new("CS Clipper").size(19.0).strong());
         });
         ui.add_space(22.0);
         for (view, glyph, label) in [

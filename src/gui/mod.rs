@@ -68,7 +68,7 @@ pub fn run(start: Start) -> ExitCode {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("cs2clip")
+            .with_title("CS Clipper")
             .with_app_id("cs2clip")
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([980.0, 600.0])
