@@ -122,7 +122,7 @@ fn kind_filter_shows_only_clutches() {
 
     h.get_by_label("Peeks").click();
     h.run();
-    h.get_by_label("Multi-kills").click();
+    h.get_by_label("Multikills").click();
     h.run();
     let s = h.state();
     assert_eq!(s.moments.len(), clutches);

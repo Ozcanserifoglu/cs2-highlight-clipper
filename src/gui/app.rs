@@ -1,5 +1,5 @@
 //! The desktop app: open a demo, pick a player, look through the ranked
-//! clutches, multi-kills and peeks and export a recording plan.
+//! clutches, multikills and peeks and export a recording plan.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use crate::theme::{self, ACCENT, CARD, GREEN, LINE, MUTED, RED};
 /// Kinds with their own filter switch, in the order shown.
 const FILTER_KINDS: [(HighlightKind, &str); 3] = [
     (HighlightKind::Clutch, "Clutches"),
-    (HighlightKind::MultiKill, "Multi-kills"),
+    (HighlightKind::MultiKill, "Multikills"),
     (HighlightKind::Peek, "Peeks"),
 ];
 
@@ -384,7 +384,7 @@ impl ClipperApp {
             ui.add_space(24.0);
             ui.label(
                 RichText::new(
-                    "The app finds clutches, multi-kills and peeks, scores each one \
+                    "The app finds clutches, multikills and peeks, scores each one \
                      from 0 to 100 and ranks them in one list.",
                 )
                 .small()
@@ -437,7 +437,7 @@ impl ClipperApp {
         }
         if ui
             .checkbox(&mut self.include_non_peeks, "Other kills")
-            .on_hover_text("Single kills that are not a clutch, a multi-kill or a peek")
+            .on_hover_text("Single kills that are not a clutch, a multikill or a peek")
             .changed()
         {
             self.recompute();

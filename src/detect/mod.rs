@@ -120,7 +120,7 @@ impl HighlightKind {
     pub fn label(self) -> &'static str {
         match self {
             HighlightKind::Clutch => "clutch",
-            HighlightKind::MultiKill => "multi-kill",
+            HighlightKind::MultiKill => "multikill",
             HighlightKind::Peek => "peek",
             HighlightKind::Kill => "kill",
         }

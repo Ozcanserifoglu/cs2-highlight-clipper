@@ -13,7 +13,7 @@ use cs2_clipper::{download, parse, record};
 #[command(
     name = "cs2clip",
     version,
-    about = "Find peeks, multi-kills and clutches in CS2 demos and plan the clips"
+    about = "Find peeks, multikills and clutches in CS2 demos and plan the clips"
 )]
 struct Cli {
     /// Settings file (see `cs2clip config`).
@@ -36,7 +36,7 @@ enum Cmd {
         /// How many moments to show.
         #[arg(short = 'n', long, default_value_t = 10)]
         top: usize,
-        /// Only these kinds: clutch, multi-kill, peek, kill (comma separated).
+        /// Only these kinds: clutch, multikill, peek, kill (comma separated).
         #[arg(short, long, value_delimiter = ',', value_parser = parse_kind)]
         kind: Vec<HighlightKind>,
         /// Also list single kills that are not a peek, multi-kill or clutch.
@@ -53,7 +53,7 @@ enum Cmd {
         player: Option<String>,
         #[arg(short = 'n', long, default_value_t = 5)]
         top: usize,
-        /// Only these kinds: clutch, multi-kill, peek, kill (comma separated).
+        /// Only these kinds: clutch, multikill, peek, kill (comma separated).
         #[arg(short, long, value_delimiter = ',', value_parser = parse_kind)]
         kind: Vec<HighlightKind>,
         /// Demo path on the PC that runs CS2 (default: the path given above).
@@ -217,7 +217,7 @@ fn main() -> Result<()> {
 
 fn parse_kind(s: &str) -> Result<HighlightKind, String> {
     HighlightKind::parse(s)
-        .ok_or_else(|| format!("unknown kind {s:?} (use clutch, multi-kill, peek or kill)"))
+        .ok_or_else(|| format!("unknown kind {s:?} (use clutch, multikill, peek or kill)"))
 }
 
 fn load_and_find(
@@ -256,7 +256,7 @@ fn print_moments(tl: &Timeline, moments: &[Moment], top: usize) {
     );
     let count = |k: HighlightKind| moments.iter().filter(|m| m.has_kind(k)).count();
     println!(
-        "{} clutches, {} multi-kills, {} peeks\n",
+        "{} clutches, {} multikills, {} peeks\n",
         count(HighlightKind::Clutch),
         count(HighlightKind::MultiKill),
         count(HighlightKind::Peek)

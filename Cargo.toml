@@ -2,7 +2,7 @@
 name = "cs2-clipper"
 version = "0.1.0"
 edition = "2024"
-description = "Find fast, good-looking peeks in CS2 demos and plan clips from both POVs"
+description = "Find clutches, multikills and good peeks in CS2 demos and plan the clips"
 license = "MIT"
 
 [[bin]]

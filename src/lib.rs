@@ -1,5 +1,5 @@
-//! cs2-clipper: find fast, good-looking peeks in CS2 demos and plan clips
-//! from both the killer's and the victim's point of view.
+//! cs2-clipper: find clutches, multikills and good peeks in CS2 demos and
+//! plan clips from the killer's view, plus the victim's for good shots.
 
 pub mod config;
 pub mod detect;
