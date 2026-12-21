@@ -5,9 +5,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A newer push used to cancel the run still going on the same branch, which
+# GitHub lists as a red X. Now every push gets its full run; only pull
+# request runs are replaced by newer ones.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,7 +25,7 @@ jobs:
       # Fail instead of skipping when the test demo did not download.
       CS2CLIP_REQUIRE_DEMO: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -45,7 +48,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --all-features
