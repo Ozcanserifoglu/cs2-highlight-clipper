@@ -41,7 +41,7 @@ footer.foot{padding-block:28px}
 header.top{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
 header.top .wrap{display:flex;align-items:center;gap:20px;padding:12px max(5vw,16px);max-width:none}
 .logo{display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;font:700 26px/1 var(--head)}
-.logo svg{width:30px}
+.logo svg{display:block;height:34px;width:auto}
 nav{display:flex;gap:18px;margin-left:auto;align-items:center;flex-wrap:wrap}
 nav a{color:var(--ink);text-decoration:none;font-size:15px}
 nav a:hover{color:var(--accent)}

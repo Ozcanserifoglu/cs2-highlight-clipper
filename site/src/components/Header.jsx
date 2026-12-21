@@ -13,7 +13,6 @@ export default function Header({ release }) {
       <div className="wrap">
         <a className="logo" href="#top" aria-label="CS Clipper home">
           <Logo />
-          CS Clipper
         </a>
         <nav aria-label="Sections">
           {links.map(([href, label]) => (

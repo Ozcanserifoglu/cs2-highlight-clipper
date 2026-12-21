@@ -26,8 +26,6 @@ pub const TEXT: Color32 = Color32::from_rgb(0xf1, 0xe4, 0xcc);
 pub const MUTED: Color32 = Color32::from_rgb(0xb3, 0x9d, 0x80);
 /// Orange (`--accent`).
 pub const ACCENT: Color32 = Color32::from_rgb(0xef, 0x7a, 0x45);
-/// The logo's darker orange.
-pub const BRAND: Color32 = Color32::from_rgb(0xb4, 0x4a, 0x1f);
 /// Text on orange.
 pub const ON_ACCENT: Color32 = Color32::from_rgb(0xff, 0xf8, 0xef);
 pub const GREEN: Color32 = Color32::from_rgb(0x9c, 0xc9, 0x6b);
@@ -180,84 +178,106 @@ pub fn score_badge(ui: &mut Ui, score: f32, size: Vec2, font: f32) -> Response {
     resp
 }
 
-/// The logo mark: an orange rounded square with a white crosshair.
+/// The logo mark, drawn from the same shapes as the site's logo: a rounded
+/// tile frame cut in two by one diagonal slice, the halves pushed apart like
+/// in and out handles, with a play mark kept whole inside.
 pub fn logo(ui: &mut Ui, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let p = ui.painter();
-    let k = size / 32.0;
-    p.rect_filled(rect, CornerRadius::same((8.0 * k) as u8), BRAND);
-    let c = rect.center();
-    let stroke = Stroke::new(3.0 * k, ON_ACCENT);
-    for (a, b) in [
-        ((0.0, -10.0), (0.0, -4.0)),
-        ((0.0, 4.0), (0.0, 10.0)),
-        ((-10.0, 0.0), (-4.0, 0.0)),
-        ((4.0, 0.0), (10.0, 0.0)),
-    ] {
-        p.line_segment(
-            [c + Vec2::new(a.0, a.1) * k, c + Vec2::new(b.0, b.1) * k],
-            stroke,
-        );
-    }
-    for (x, y) in [
-        (0.0, -10.0),
-        (0.0, 10.0),
-        (-10.0, 0.0),
-        (10.0, 0.0),
-        (0.0, -4.0),
-        (0.0, 4.0),
-        (-4.0, 0.0),
-        (4.0, 0.0),
-    ] {
-        p.circle_filled(c + Vec2::new(x, y) * k, 1.5 * k, ON_ACCENT);
-    }
-    p.circle_filled(c, 2.2 * k, ON_ACCENT);
+    let px = (size * ui.ctx().pixels_per_point()).round().max(1.0) as u32;
+    let id = egui::Id::unique(("cs-clipper-logo", px));
+    let tex = match ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        Some(t) => t,
+        None => {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [px as usize, px as usize],
+                &raster(px, mark_at),
+            );
+            let t =
+                ui.ctx()
+                    .load_texture(format!("logo-{px}"), image, egui::TextureOptions::LINEAR);
+            ui.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
+            t
+        }
+    };
+    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
     resp
 }
 
-/// The logo as window icon pixels (`size` square, RGBA).
+/// The app icon as window icon pixels (`size` square, RGBA): the mark on a
+/// dark rounded tile, so it shows on light and dark taskbars alike.
 pub fn logo_pixels(size: u32) -> Vec<u8> {
+    raster(size, |x, y| {
+        if !in_rounded_rect(x, y, 0.0, 0.0, 100.0, 100.0, 22.0) {
+            return None;
+        }
+        Some(mark_at((x - 14.0) / 0.72, (y - 14.0) / 0.72).unwrap_or(CARD))
+    })
+}
+
+/// Colour of the mark at a point on a 100 by 100 grid, if the point is on it.
+fn mark_at(x: f32, y: f32) -> Option<Color32> {
+    // Play mark: (40, 31), (40, 69), (71, 50).
+    if x >= 40.0 && (y - 50.0).abs() <= 19.0 * (71.0 - x) / 31.0 {
+        return Some(ACCENT);
+    }
+    let frame = |x: f32, y: f32| {
+        in_rounded_rect(x, y, 4.0, 4.0, 96.0, 96.0, 22.0)
+            && !in_rounded_rect(x, y, 17.0, 17.0, 83.0, 83.0, 10.0)
+    };
+    // The slice runs up and to the right at 24 degrees through (50, 52) and
+    // is 7 wide. The upper half slides 4.5 along it, the lower half 3 back.
+    let (sin, cos) = 24f32.to_radians().sin_cos();
+    let side = |x: f32, y: f32| (x - 50.0) * sin + (y - 52.0) * cos;
+    let (ux, uy) = (x - cos * 4.5, y + sin * 4.5);
+    let (lx, ly) = (x + cos * 3.0, y - sin * 3.0);
+    if (side(ux, uy) < -3.5 && frame(ux, uy)) || (side(lx, ly) > 3.5 && frame(lx, ly)) {
+        Some(TEXT)
+    } else {
+        None
+    }
+}
+
+fn in_rounded_rect(x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> bool {
+    if x < x0 || x > x1 || y < y0 || y > y1 {
+        return false;
+    }
+    let cx = x.clamp(x0 + r, x1 - r);
+    let cy = y.clamp(y0 + r, y1 - r);
+    (x - cx).powi(2) + (y - cy).powi(2) <= r * r
+}
+
+/// Draws a shape given on a 100 grid into `size` square RGBA pixels, with
+/// 4 by 4 samples a pixel so the edges come out smooth.
+fn raster(size: u32, at: impl Fn(f32, f32) -> Option<Color32>) -> Vec<u8> {
+    const N: u32 = 4;
     let mut px = vec![0u8; (size * size * 4) as usize];
-    let k = size as f32 / 32.0;
-    let inside = |x: f32, y: f32| {
-        // Rounded square with radius 8 on a 32 grid.
-        let r = 8.0;
-        let cx = x.clamp(r, 32.0 - r);
-        let cy = y.clamp(r, 32.0 - r);
-        (x - cx).powi(2) + (y - cy).powi(2) <= r * r
-    };
-    let cross = |x: f32, y: f32| {
-        let (dx, dy) = (x - 16.0, y - 16.0);
-        let arm = |a: f32, b: f32| a.abs() <= 1.5 && (4.0..=10.0).contains(&b.abs());
-        let cap = |px: f32, py: f32| (dx - px).powi(2) + (dy - py).powi(2) <= 2.25;
-        arm(dx, dy)
-            || arm(dy, dx)
-            || [
-                (0.0, 4.0),
-                (0.0, 10.0),
-                (0.0, -4.0),
-                (0.0, -10.0),
-                (4.0, 0.0),
-                (10.0, 0.0),
-                (-4.0, 0.0),
-                (-10.0, 0.0),
-            ]
-            .iter()
-            .any(|&(a, b)| cap(a, b))
-            || dx * dx + dy * dy <= 2.2 * 2.2
-    };
+    let k = 100.0 / size as f32;
     for y in 0..size {
         for x in 0..size {
-            let (fx, fy) = ((x as f32 + 0.5) / k, (y as f32 + 0.5) / k);
-            let i = ((y * size + x) * 4) as usize;
-            let c = if !inside(fx, fy) {
+            let (mut r, mut g, mut b, mut hits) = (0u32, 0u32, 0u32, 0u32);
+            for sy in 0..N {
+                for sx in 0..N {
+                    let fx = (x as f32 + (sx as f32 + 0.5) / N as f32) * k;
+                    let fy = (y as f32 + (sy as f32 + 0.5) / N as f32) * k;
+                    if let Some(c) = at(fx, fy) {
+                        r += c.r() as u32;
+                        g += c.g() as u32;
+                        b += c.b() as u32;
+                        hits += 1;
+                    }
+                }
+            }
+            let Some(r) = r.checked_div(hits) else {
                 continue;
-            } else if cross(fx, fy) {
-                ON_ACCENT
-            } else {
-                BRAND
             };
-            px[i..i + 4].copy_from_slice(&[c.r(), c.g(), c.b(), 255]);
+            let i = ((y * size + x) * 4) as usize;
+            px[i..i + 4].copy_from_slice(&[
+                r as u8,
+                (g / hits) as u8,
+                (b / hits) as u8,
+                (hits * 255 / (N * N)) as u8,
+            ]);
         }
     }
     px
@@ -437,4 +457,28 @@ pub fn step_dot(ui: &mut Ui, n: usize, done: bool) {
         FontId::proportional(12.0),
         c,
     );
+}
+
+#[cfg(test)]
+mod logo_tests {
+    use super::*;
+
+    #[test]
+    fn mark_has_both_colours_and_a_cut() {
+        assert_eq!(mark_at(50.0, 50.0), Some(ACCENT));
+        assert_eq!(mark_at(50.0, 10.0), Some(TEXT));
+        assert_eq!(mark_at(50.0, 90.0), Some(TEXT));
+        assert_eq!(mark_at(2.0, 2.0), None);
+        // The slice crosses the left side of the frame near y = 74.
+        assert_eq!(mark_at(10.0, 73.0), None);
+    }
+
+    #[test]
+    fn icon_pixels_fill_a_rounded_tile() {
+        let px = logo_pixels(64);
+        assert_eq!(px.len(), 64 * 64 * 4);
+        assert_eq!(px[3], 0, "corner stays clear");
+        let mid = ((32 * 64 + 32) * 4) as usize;
+        assert_eq!(px[mid + 3], 255);
+    }
 }

@@ -8,7 +8,6 @@ export default function NotFound() {
         <div className="wrap">
           <a className="logo" href="/" aria-label="CS Clipper home">
             <Logo />
-            CS Clipper
           </a>
         </div>
       </header>
