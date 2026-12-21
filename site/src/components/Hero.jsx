@@ -1,5 +1,10 @@
 import { REPO_URL } from "../data.jsx";
 
+// The build writes the app screenshot in these widths (vite.config.js).
+const SHOT_WIDTHS = [480, 760, 1180, 1360];
+const SHOT_SIZES = "(min-width: 1300px) 1180px, 92vw";
+const shotSet = (ext) => SHOT_WIDTHS.map((w) => `/shots/screenshot-${w}.${ext} ${w}w`).join(", ");
+
 function WindowsMark() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -47,12 +52,18 @@ export default function Hero({ release }) {
               <i />
               <span>CS Clipper</span>
             </div>
-            <img
-              src="./screenshot.png"
-              width="1360"
-              height="860"
-              alt="CS Clipper with a Mirage demo open: players on the left, 24 ranked moments in the middle, and the score breakdown of the best one on the right"
-            />
+            <picture>
+              <source type="image/avif" srcSet={shotSet("avif")} sizes={SHOT_SIZES} />
+              <source type="image/webp" srcSet={shotSet("webp")} sizes={SHOT_SIZES} />
+              <img
+                src="/shots/screenshot-1360.png"
+                width="1360"
+                height="860"
+                fetchPriority="high"
+                decoding="async"
+                alt="CS Clipper with a Mirage demo open: players on the left, 24 ranked moments in the middle, and the score breakdown of the best one on the right"
+              />
+            </picture>
           </div>
         </div>
       </div>

@@ -10,6 +10,11 @@ on:
       - "docs/screenshot.png"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
+  # Build again after each release, so the download button names the new
+  # version without the page asking GitHub at run time.
+  workflow_run:
+    workflows: [release]
+    types: [completed]
 
 permissions:
   contents: read
@@ -44,6 +49,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          # Full history, so the sitemap can give the date the page last changed.
+          fetch-depth: 0
       - if: needs.check.outputs.enabled == 'true'
         uses: actions/configure-pages@v5
       - uses: actions/setup-node@v5
@@ -58,6 +66,7 @@ jobs:
           npm run build
         env:
           SITE_URL: https://csclipper.com/
+          GITHUB_TOKEN: ${{ github.token }}
       - if: needs.check.outputs.enabled == 'true'
         uses: actions/upload-pages-artifact@v4
         with:

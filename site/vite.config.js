@@ -1,28 +1,72 @@
 import react from "@vitejs/plugin-react";
-import { copyFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import sharp from "sharp";
 import { defineConfig } from "vite";
 
-// SITE_URL is the address the site is served at, ending in a slash. The Pages
-// workflow takes it from the repository's Pages settings, so it follows a
-// custom domain once one is set there. It ends up in the canonical link, the
-// social preview tags, robots.txt and sitemap.xml.
+// SITE_URL is the address the site is served at, ending in a slash. It ends up
+// in the canonical link, the social preview tags, robots.txt and sitemap.xml.
 let siteUrl = process.env.SITE_URL || "https://csclipper.com/";
 if (!siteUrl.endsWith("/")) siteUrl += "/";
 
+const REPO = "Ozcanserifoglu/cs2-highlight-clipper";
+const SHOT_WIDTHS = [480, 760, 1180, 1360];
+
 // The screenshot is the one the README shows, so the two never drift apart.
-// It is copied into public/ (and ignored by git there) before each build.
-function appScreenshot() {
-  return {
-    name: "app-screenshot",
-    config() {
-      copyFileSync(new URL("../docs/screenshot.png", import.meta.url), new URL("./public/screenshot.png", import.meta.url));
-    },
-  };
+// Before each build it is written into public/shots/ (ignored by git) as AVIF
+// and WebP in a few widths, plus a PNG for browsers that take neither.
+async function writeScreenshots() {
+  const src = new URL("../docs/screenshot.png", import.meta.url).pathname;
+  const dir = new URL("./public/shots/", import.meta.url).pathname;
+  mkdirSync(dir, { recursive: true });
+  await Promise.all(
+    SHOT_WIDTHS.flatMap((w) => {
+      const img = () => sharp(src).resize({ width: w, withoutEnlargement: true });
+      return [
+        img().avif({ quality: 55 }).toFile(`${dir}screenshot-${w}.avif`),
+        img().webp({ quality: 78 }).toFile(`${dir}screenshot-${w}.webp`),
+        ...(w === 1360 ? [img().png({ compressionLevel: 9, palette: true }).toFile(`${dir}screenshot-${w}.png`)] : []),
+      ];
+    }),
+  );
 }
 
-function siteAddress() {
+// The latest release, asked for once per build so the page itself never calls
+// GitHub. A failed lookup leaves the buttons on the releases page.
+async function latestRelease() {
+  try {
+    const url = `https://api.github.com/repos/${REPO}/releases/latest`;
+    const headers = { Accept: "application/vnd.github+json" };
+    let r = process.env.GITHUB_TOKEN
+      ? await fetch(url, { headers: { ...headers, Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } })
+      : null;
+    if (!r || r.status === 401) r = await fetch(url, { headers });
+    if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
+    const rel = await r.json();
+    const exe = (rel.assets || []).find((a) => /\.exe$/i.test(a.name));
+    if (!exe) throw new Error("no .exe in the latest release");
+    return { href: exe.browser_download_url, version: String(rel.tag_name).replace(/^v/, ""), mb: Math.round(exe.size / 1048576) };
+  } catch (e) {
+    console.warn(`latest release not found, linking the releases page instead (${e.message})`);
+    return null;
+  }
+}
+
+// Date of the last commit that changed the page, for <lastmod> in the
+// sitemap. Left out when git cannot tell (for example a shallow clone).
+function lastChange() {
+  try {
+    const root = new URL("..", import.meta.url).pathname;
+    return execFileSync("git", ["log", "-1", "--format=%cs", "--", "site", "docs/screenshot.png"], { cwd: root }).toString().trim();
+  } catch {
+    return "";
+  }
+}
+
+function siteFiles() {
+  const lastmod = lastChange();
   return {
-    name: "site-address",
+    name: "site-files",
     transformIndexHtml: (html) => html.replaceAll("{{SITE_URL}}", siteUrl),
     generateBundle(options) {
       if (options.dir && options.dir.endsWith("dist-ssr")) return;
@@ -34,15 +78,21 @@ function siteAddress() {
       this.emitFile({
         type: "asset",
         fileName: "sitemap.xml",
-        source: `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${siteUrl}</loc></url>\n</urlset>\n`,
+        source:
+          `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+          `  <url><loc>${siteUrl}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ""}</url>\n</urlset>\n`,
       });
     },
   };
 }
 
-export default defineConfig({
-  // Relative paths, so the same build works under /cs2-highlight-clipper/ on
-  // github.io and at the root of a custom domain.
-  base: "./",
-  plugins: [react(), appScreenshot(), siteAddress()],
+export default defineConfig(async ({ isSsrBuild }) => {
+  if (!isSsrBuild) await writeScreenshots();
+  const release = await latestRelease();
+  return {
+    // The site lives at the root of its own domain.
+    base: "/",
+    define: { __LATEST_RELEASE__: JSON.stringify(release) },
+    plugins: [react(), siteFiles()],
+  };
 });

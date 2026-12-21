@@ -3,39 +3,66 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CS Clipper: CS2 highlights from your demos</title>
-<meta name="description" content="Free Windows app that finds the clutches, multikills and clean peeks in your CS2 demos, scores them and records them as finished videos, including a 9:16 cut for TikTok, Shorts and Reels. Runs on your PC, no upload, no clip limit.">
+<title>Free CS2 Highlight Clips from Your Demos | CS Clipper</title>
+<meta name="description" content="CS Clipper is a free Windows app that finds the clutches, multikills and clean peeks in your CS2 demos, scores them and records them as ready videos.">
 <link rel="canonical" href="{{SITE_URL}}">
 <meta name="theme-color" content="#1d3b44">
-<link rel="icon" href="./icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="CS Clipper">
-<meta property="og:title" content="CS Clipper: CS2 highlights from your demos">
+<meta property="og:title" content="CS Clipper: CS2 highlight clips from your demos">
 <meta property="og:description" content="Finds your clutches, multikills and clean peeks, films them from both sides and makes the videos. Free, on your own PC.">
 <meta property="og:url" content="{{SITE_URL}}">
 <meta property="og:image" content="{{SITE_URL}}og.png">
+<meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="CS Clipper with a demo open and its moments ranked by score">
+<meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="CS Clipper: CS2 highlights from your demos">
+<meta name="twitter:title" content="CS Clipper: CS2 highlight clips from your demos">
 <meta name="twitter:description" content="Finds your clutches, multikills and clean peeks, films them from both sides and makes the videos. Free, on your own PC.">
 <meta name="twitter:image" content="{{SITE_URL}}og.png">
+<meta name="twitter:image:alt" content="CS Clipper with a demo open and its moments ranked by score">
 
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
-  "@type": "SoftwareApplication",
-  "name": "CS Clipper",
-  "applicationCategory": "MultimediaApplication",
-  "operatingSystem": "Windows 10, Windows 11",
-  "description": "Finds clutches, multikills and good peeks in Counter-Strike 2 demos, scores them and records them as videos.",
-  "url": "{{SITE_URL}}",
-  "downloadUrl": "https://github.com/Ozcanserifoglu/cs2-highlight-clipper/releases/latest",
-  "license": "https://opensource.org/licenses/MIT",
-  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "{{SITE_URL}}#org",
+      "name": "CS Clipper",
+      "url": "{{SITE_URL}}",
+      "logo": "{{SITE_URL}}apple-touch-icon.png",
+      "sameAs": ["https://github.com/Ozcanserifoglu/cs2-highlight-clipper"]
+    },
+    {
+      "@type": "WebSite",
+      "@id": "{{SITE_URL}}#website",
+      "name": "CS Clipper",
+      "url": "{{SITE_URL}}",
+      "inLanguage": "en",
+      "publisher": { "@id": "{{SITE_URL}}#org" }
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "{{SITE_URL}}#app",
+      "name": "CS Clipper",
+      "description": "CS Clipper is a free Windows app that finds the clutches, multikills and clean peeks in your CS2 demos, scores them and records them as ready videos.",
+      "url": "{{SITE_URL}}",
+      "applicationCategory": "MultimediaApplication",
+      "operatingSystem": "Windows 10, Windows 11",
+      "downloadUrl": "https://github.com/Ozcanserifoglu/cs2-highlight-clipper/releases/latest",
+      "screenshot": "{{SITE_URL}}shots/screenshot-1360.png",
+      "license": "https://opensource.org/licenses/MIT",
+      "isAccessibleForFree": true,
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+      "publisher": { "@id": "{{SITE_URL}}#org" }
+    }
+  ]
 }
 </script>
 </head>

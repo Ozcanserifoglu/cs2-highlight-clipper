@@ -1,32 +1,11 @@
-import { useEffect, useState } from "react";
-import { LATEST_URL, REPO } from "./data.jsx";
+import { LATEST_URL } from "./data.jsx";
 
-// Asks GitHub for the latest release once, so every download button points at
-// the .exe itself and the page can show the version and size. Until the answer
-// comes (or if it never does) the buttons open the releases page.
+// The latest release is looked up once when the site is built (see
+// vite.config.js), so the page makes no request to GitHub and the version is
+// already in the HTML. The Pages workflow builds again after every release.
+// Without that information the buttons open the releases page.
+const built = typeof __LATEST_RELEASE__ === "object" ? __LATEST_RELEASE__ : null;
+
 export function useLatestRelease() {
-  const [release, setRelease] = useState({ href: LATEST_URL, version: null, mb: null });
-
-  useEffect(() => {
-    let live = true;
-    fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
-      headers: { Accept: "application/vnd.github+json" },
-    })
-      .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then((rel) => {
-        const exe = (rel.assets || []).find((a) => /\.exe$/i.test(a.name));
-        if (!exe || !live) return;
-        setRelease({
-          href: exe.browser_download_url,
-          version: String(rel.tag_name).replace(/^v/, ""),
-          mb: Math.round(exe.size / 1048576),
-        });
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, []);
-
-  return release;
+  return built ? { href: built.href, version: built.version, mb: built.mb } : { href: LATEST_URL, version: null, mb: null };
 }

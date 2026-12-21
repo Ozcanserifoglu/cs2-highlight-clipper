@@ -24,8 +24,7 @@ export default function Privacy() {
               <a href={REPO_URL}>source code</a> is public if you want to check.
             </p>
             <p>
-              This website sets no cookies and has no analytics. It asks GitHub for the latest version number so the download
-              button points at the right file.
+              This website sets no cookies, has no analytics and loads nothing from other sites.
             </p>
           </div>
         </div>

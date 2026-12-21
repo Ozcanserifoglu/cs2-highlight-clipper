@@ -6,7 +6,7 @@ export default function Strip() {
       <div className="wrap">
         {strip.map((s) => (
           <div key={s.title}>
-            <h3>{s.title}</h3>
+            <h2>{s.title}</h2>
             <p>{s.text}</p>
           </div>
         ))}
