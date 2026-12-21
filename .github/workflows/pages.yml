@@ -1,6 +1,6 @@
 name: website
 
-# Publishes site/ to GitHub Pages. Pages has to be set to "GitHub Actions"
+# Builds the React site in site/ and publishes it to GitHub Pages. Pages has to be set to "GitHub Actions"
 # once, under Settings > Pages > Build and deployment > Source.
 on:
   push:
@@ -46,13 +46,21 @@ jobs:
       - uses: actions/checkout@v5
       - id: pages
         uses: actions/configure-pages@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
       - name: build
-        run: sh site/build.sh _site
+        working-directory: site
+        run: |
+          npm ci
+          npm run build
         env:
           SITE_URL: ${{ steps.pages.outputs.base_url }}/
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: _site
+          path: site/dist
 
   deploy:
     needs: build

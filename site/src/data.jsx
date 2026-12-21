@@ -1,0 +1,211 @@
+// Text and numbers shown on the page, kept apart from the layout.
+
+export const REPO = "Ozcanserifoglu/cs2-highlight-clipper";
+export const REPO_URL = `https://github.com/${REPO}`;
+export const LATEST_URL = `${REPO_URL}/releases/latest`;
+
+export const strip = [
+  {
+    title: "Both sides of the fight",
+    text: "Clips come from the demo, so the camera can follow anyone. A good shot also gets the victim's view.",
+  },
+  {
+    title: "A score you can check",
+    text: "Each peek is rated on movement, reaction, aim and finish. All four numbers are on screen.",
+  },
+  {
+    title: "Ready for TikTok",
+    text: "Every moment also comes out as a 1080x1920 video with the player, the moment and the score written on it.",
+  },
+  {
+    title: "Nothing while you play",
+    text: "No overlay and no background recorder eating frames in a match. The work starts after you close the game.",
+  },
+];
+
+export const moments = [
+  {
+    score: 93,
+    title: "Peek with the AK, one tap",
+    detail: "Shot at 0 u/s after a 63 ms stop, reaction 297 ms",
+    tags: ["peek", "wide swing", "counter strafe", "pre aim"],
+  },
+  {
+    score: 78,
+    title: "1v2 clutch, won",
+    detail: "Two kills while alone, round 11",
+    tags: ["clutch", "2K", "headshot"],
+  },
+  {
+    score: 64,
+    title: "3K in four seconds",
+    detail: "M4A1-S, kills 1.2 s and 2.6 s apart",
+    tags: ["multikill", "3K"],
+  },
+];
+
+// Score parts of the first moment, from the public Mirage test demo.
+export const parts = [
+  ["Movement", 1.0],
+  ["Reaction", 0.73],
+  ["Aim", 1.0],
+  ["Finish", 1.0],
+];
+
+export const steps = [
+  {
+    title: "Get the demo",
+    text: (
+      <>
+        Connect Steam once and new Premier and matchmaking demos download on their own. FACEIT or any other{" "}
+        <code>.dem</code> file can be dropped on the window.
+      </>
+    ),
+  },
+  {
+    title: "Pick moments",
+    text: "The app lists every moment, best first, for any player in the match. Tick the ones you want, or the top five.",
+  },
+  {
+    title: "Press Record",
+    text: "CS2 plays the demo and OBS records each view. The app jumps to the right tick and switches players for you.",
+  },
+  {
+    title: "Post it",
+    text: "ffmpeg turns the recordings into finished files, ready for YouTube, TikTok or your team chat.",
+  },
+];
+
+export const compare = {
+  columns: ["Cloud clip services", "Live recorders", "cs2clip"],
+  short: ["Cloud", "Live", "cs2clip"],
+  rows: [
+    ["Where it runs", "Their servers, after you link your account", "Your PC, during the match", "Your PC, after the match"],
+    ["Whose view", "Usually yours; some also offer the enemy's", "Only what was on your screen", "Any player in the match, killer and victim"],
+    ["Free clips", "A handful a week or a month on free plans", "No limit", "No limit, at the resolution you record"],
+    ["How it picks", "Their own rules, often kill counts", "Fixed triggers like 3K or headshot", "Scored peeks, clutches and multikills"],
+    ["Cost in game", "None", "CPU, GPU and memory while you play", "None, it is closed while you play"],
+  ],
+};
+
+export const faq = [
+  {
+    q: "How do I connect my Steam account?",
+    a: (
+      <>
+        <p>
+          Open <b>My matches</b> in the app and fill in four things. You do this once.
+        </p>
+        <ol>
+          <li>
+            A Steam Web API key. Sign in at{" "}
+            <a href="https://steamcommunity.com/dev/apikey" rel="noopener">
+              steamcommunity.com/dev/apikey
+            </a>
+            . Steam asks for a domain name but does not check it, so any name works.
+          </li>
+          <li>Your SteamID64, the 17 digit number starting with 7656119. Your Steam account details page shows it.</li>
+          <li>
+            A match history authentication code. On Steam Support, pick Counter-Strike 2, then the option about your match
+            history, and create the code.
+          </li>
+          <li>
+            The share code of one recent match. The same Steam Support page shows the code of your latest match. The app
+            looks for matches after it.
+          </li>
+        </ol>
+        <p>
+          Steam has to be open on the same PC while the app fetches demos. For those few seconds Steam shows you as playing
+          Counter-Strike 2.
+        </p>
+      </>
+    ),
+  },
+  {
+    q: "Windows says the app is from an unknown publisher",
+    a: (
+      <>
+        <p>
+          The program is not code signed yet, so SmartScreen shows a warning the first time. Click <b>More info</b>, then{" "}
+          <b>Run anyway</b>.
+        </p>
+        <p>
+          Every release has a <code>.sha256</code> file next to the program. To check that your download matches it, run
+          this in a terminal and compare the two values:
+        </p>
+        <p>
+          <code>certutil -hashfile cs2clip-v0.3.0-windows-x64.exe SHA256</code>
+        </p>
+        <p>Put the name of the file you downloaded in place of the one above.</p>
+      </>
+    ),
+  },
+  {
+    q: "Can this get me VAC banned?",
+    a: (
+      <p>
+        cs2clip does not run during your matches and never reads or changes the game's memory. It works with demo files
+        after the match. To record, it plays a demo in CS2 and sends console commands over the port that the{" "}
+        <code>-netconport</code> launch option opens, the same commands you could type yourself.
+      </p>
+    ),
+  },
+  {
+    q: "What do I need to record clips?",
+    a: (
+      <>
+        <p>
+          OBS 28 or newer with its WebSocket server on, the CS2 launch option <code>-netconport 2121</code>, and ffmpeg. The
+          app tests the OBS connection for you before the first recording.
+        </p>
+        <p>Without OBS, the app tells you when to start and stop your own recorder, and makes the videos from your files afterwards.</p>
+      </>
+    ),
+  },
+  {
+    q: "Does it work with FACEIT demos?",
+    a: (
+      <p>
+        Yes. FACEIT has closed its download API to new apps, so cs2clip cannot fetch the demo on its own. Turn on the watched
+        folder in the app, then press Watch Demo in the FACEIT match room. The download is picked up, unpacked and analysed as
+        soon as it lands. Any <code>.dem</code>, <code>.dem.gz</code>, <code>.dem.zst</code> or <code>.dem.bz2</code> file
+        works the same way.
+      </p>
+    ),
+  },
+  {
+    q: "How long are my matches available?",
+    a: (
+      <p>
+        Valve keeps Premier and matchmaking demos for about a month. Demos the app already downloaded stay on your disk for
+        as long as you keep them.
+      </p>
+    ),
+  },
+  {
+    q: "Does it run on Mac or Linux?",
+    a: (
+      <p>
+        The download is for Windows only, because recording needs CS2 on Windows. Analysing demos works on macOS and Linux if
+        you build the program from source with Rust.
+      </p>
+    ),
+  },
+  {
+    q: "How finished is it?",
+    a: (
+      <>
+        <p>
+          It is a young project. Reading demos and ranking moments is tested against a second, independent demo parser. Two
+          parts have so far been tested only against recorded or fake replies: the Steam download and the OBS control. If
+          something goes wrong on your PC, <a href={`${REPO_URL}/issues`}>open an issue</a> with what you saw.
+        </p>
+        <p>The app updates itself from the releases page, so fixes reach you without a new download.</p>
+      </>
+    ),
+  },
+  {
+    q: "What does it cost?",
+    a: <p>Nothing. cs2clip is free and open source under the MIT license.</p>,
+  },
+];
