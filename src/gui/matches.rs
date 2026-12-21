@@ -3,9 +3,9 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Layout, RichText, ScrollArea};
@@ -20,6 +20,7 @@ use cs2_clipper::fetch::steamgc::InAppGc;
 use cs2_clipper::fetch::sync::{Ctx, check_steam, import_file};
 use cs2_clipper::fetch::watch::FolderWatcher;
 use cs2_clipper::fetch::{Account, Entry, Library, Source, Status, app_dir};
+use cs2_clipper::install::{self, Place};
 use cs2_clipper::plan::RecordingPlan;
 use cs2_clipper::record::record_and_finish;
 use cs2_clipper::tools::find_or_fetch;
@@ -89,6 +90,9 @@ pub struct MatchesView {
     rec_cancel: Option<Arc<AtomicBool>>,
     /// Next look at whether the player is away.
     next_auto_check: Option<Instant>,
+    /// Whether the desktop and Start menu shortcuts exist, once Windows has
+    /// said (it takes a moment, so it is asked on a thread).
+    shortcuts: Arc<Mutex<Option<(bool, bool)>>>,
     /// Latest progress lines, newest last.
     pub log: VecDeque<String>,
     pub watching: bool,
@@ -127,6 +131,7 @@ impl Default for MatchesView {
             rec_announce: false,
             rec_cancel: None,
             next_auto_check: None,
+            shortcuts: Arc::new(Mutex::new(None)),
             log: VecDeque::new(),
             watching: false,
             watcher: None,
@@ -152,6 +157,16 @@ impl MatchesView {
 
     fn load(&mut self) {
         self.loaded = true;
+        if cfg!(windows) {
+            let slot = self.shortcuts.clone();
+            std::thread::spawn(move || {
+                let found = (
+                    install::has_shortcut(Place::Desktop),
+                    install::has_shortcut(Place::StartMenu),
+                );
+                *slot.lock().unwrap() = Some(found);
+            });
+        }
         match Account::load(&self.home) {
             Ok(a) => {
                 self.account = a.clone();
@@ -762,6 +777,41 @@ impl MatchesView {
             .small()
             .color(MUTED),
         );
+        self.shortcut_section(ui);
+    }
+
+    /// Desktop and Start menu shortcuts, on Windows.
+    fn shortcut_section(&mut self, ui: &mut egui::Ui) {
+        if !cfg!(windows) {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.separator();
+        ui.horizontal(|ui| {
+            theme::logo(ui, 20.0);
+            ui.label(theme::head("Shortcuts", 22.0));
+        });
+        let state = *self.shortcuts.lock().unwrap();
+        let Some((mut desktop, mut start)) = state else {
+            ui.spinner();
+            return;
+        };
+        let target = install::installed_exe()
+            .filter(|p| p.is_file())
+            .or_else(|| std::env::current_exe().ok());
+        let mut changed = None;
+        if ui.checkbox(&mut desktop, "Desktop shortcut").changed() {
+            changed = Some((Place::Desktop, desktop));
+        }
+        if ui.checkbox(&mut start, "Start menu entry").changed() {
+            changed = Some((Place::StartMenu, start));
+        }
+        if let (Some((place, on)), Some(t)) = (changed, target) {
+            match install::set_shortcut(place, &t, on) {
+                Ok(()) => *self.shortcuts.lock().unwrap() = Some((desktop, start)),
+                Err(e) => self.message = Some((format!("{e:#}"), true)),
+            }
+        }
     }
 
     fn list(&mut self, ui: &mut egui::Ui, settings: &Settings) -> Option<PathBuf> {

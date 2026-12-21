@@ -191,7 +191,7 @@ pub fn download(http: &dyn Http, r: &Release) -> Result<Vec<u8>> {
     Ok(exe)
 }
 
-fn old_path(p: &Path) -> PathBuf {
+pub fn old_path(p: &Path) -> PathBuf {
     let name = p.file_name().unwrap_or_default().to_string_lossy();
     let stem = name.strip_suffix(".exe").unwrap_or(&name);
     p.with_file_name(format!("{stem}.old.exe"))

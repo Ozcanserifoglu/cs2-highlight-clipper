@@ -11,6 +11,7 @@ pub mod download;
 pub mod fetch;
 pub mod finish;
 pub mod geometry;
+pub mod install;
 pub mod model;
 pub mod parse;
 pub mod plan;

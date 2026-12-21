@@ -87,6 +87,8 @@ pub struct Account {
     pub clips_dir: String,
     /// Make clips of new matches on its own while the player is away.
     pub auto_clips: bool,
+    /// The player said "Not now" to installing the app.
+    pub install_hidden: bool,
 }
 
 impl fmt::Debug for Account {
@@ -102,6 +104,7 @@ impl fmt::Debug for Account {
             .field("cs2_console", &self.cs2_console)
             .field("clips_dir", &self.clips_dir)
             .field("auto_clips", &self.auto_clips)
+            .field("install_hidden", &self.install_hidden)
             .finish()
     }
 }

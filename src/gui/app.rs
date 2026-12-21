@@ -72,6 +72,27 @@ pub struct ClipperApp {
     /// Demo path as CS2 sees it on the PC that will record.
     pub pc_path: String,
     pub status: Option<(String, bool)>,
+    /// The offer to install the app, shown while it runs from elsewhere.
+    pub install: InstallOffer,
+}
+
+/// The "Install CS Clipper on this PC" bar.
+pub struct InstallOffer {
+    pub show: bool,
+    pub desktop: bool,
+    pub start_menu: bool,
+    pub error: Option<String>,
+}
+
+impl Default for InstallOffer {
+    fn default() -> Self {
+        InstallOffer {
+            show: false,
+            desktop: true,
+            start_menu: true,
+            error: None,
+        }
+    }
 }
 
 impl ClipperApp {
@@ -401,6 +422,7 @@ impl ClipperApp {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         self.update_banner(ui);
+        self.install_banner(ui);
         ui.horizontal(|ui| match self.view {
             View::Matches => {
                 theme::header(
@@ -439,6 +461,63 @@ impl ClipperApp {
                 });
             }
         });
+    }
+
+    fn install_banner(&mut self, ui: &mut egui::Ui) {
+        if !self.install.show {
+            return;
+        }
+        let mut install = false;
+        let mut later = false;
+        egui::Frame::new()
+            .fill(theme::CARD)
+            .stroke(egui::Stroke::new(1.0, theme::LINE))
+            .corner_radius(12)
+            .inner_margin(egui::Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    theme::logo(ui, 22.0);
+                    ui.label(RichText::new("Install CS Clipper on this PC?").strong());
+                    ui.label(
+                        RichText::new("It moves out of Downloads and keeps updating itself.")
+                            .color(MUTED),
+                    );
+                    ui.checkbox(&mut self.install.desktop, "Desktop shortcut");
+                    ui.checkbox(&mut self.install.start_menu, "Start menu");
+                    install = ui.add(theme::primary("Install")).clicked();
+                    later = ui.button("Not now").clicked();
+                });
+                if let Some(e) = &self.install.error {
+                    ui.label(RichText::new(e).small().color(RED));
+                }
+            });
+        ui.add_space(10.0);
+        if later {
+            self.install.show = false;
+            self.matches.account.install_hidden = true;
+            let _ = self.matches.account.save(&self.matches.home);
+        }
+        if install {
+            let result = std::env::current_exe()
+                .map_err(anyhow::Error::from)
+                .and_then(|exe| {
+                    cs2_clipper::install::install(
+                        &exe,
+                        self.install.desktop,
+                        self.install.start_menu,
+                    )
+                })
+                .and_then(|target| {
+                    std::process::Command::new(&target)
+                        .spawn()
+                        .map_err(anyhow::Error::from)
+                });
+            match result {
+                Ok(_) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(e) => self.install.error = Some(format!("Could not install: {e:#}")),
+            }
+        }
     }
 
     fn update_banner(&mut self, ui: &mut egui::Ui) {
