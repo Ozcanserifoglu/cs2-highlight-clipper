@@ -33,7 +33,7 @@ CS Clipper is written in Rust and ships as one Windows program, `cs2clip.exe`. S
 
 ## Download
 
-Get it from <https://csclipper.com>, or from the [Releases page](https://github.com/Ozcanserifoglu/cs2-highlight-clipper/releases): download `cs2clip-<version>-windows-x64.exe` and run it. There is no installer and nothing else to download.
+Get it from <https://csclipper.com>, or from the [Releases page](https://github.com/Ozcanserifoglu/cs2-highlight-clipper/releases): download `cs2clip-<version>-windows-x64.exe` and run it. There is nothing else to download. The first time it runs from Downloads, a bar offers to install it: it copies itself to `%LOCALAPPDATA%\Programs\CS Clipper` and adds a desktop shortcut and a Start menu entry, if you leave those ticked. My matches has switches for both shortcuts later on.
 
 The program is not signed yet, so Windows SmartScreen may say it comes from an unknown publisher the first time. [docs/signing.md](docs/signing.md) explains what signing would take and how the release workflow uses a certificate once there is one.
 

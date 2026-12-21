@@ -263,20 +263,22 @@ pub fn logo_pixels(size: u32) -> Vec<u8> {
     px
 }
 
-/// Small round pill with a tag name, as on the site.
+/// Small round pill with a tag name, as on the site. One widget, so a
+/// wrapping row moves it to the next line whole.
 pub fn chip(ui: &mut Ui, text: &str, color: Color32) {
     let (fill, ink) = if color == MUTED {
         (PANEL, TEXT)
     } else {
         (color.gamma_multiply(0.22), color)
     };
-    Frame::new()
-        .fill(fill)
-        .corner_radius(CornerRadius::same(99))
-        .inner_margin(Margin::symmetric(8, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).small().color(ink));
-        });
+    let font = TextStyle::Small.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, ink);
+    let pad = Vec2::new(8.0, 3.0);
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + pad * 2.0, Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(99), fill);
+    p.galley(rect.min + pad, galley, ink);
 }
 
 /// Badge colour for each highlight kind.

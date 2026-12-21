@@ -990,9 +990,6 @@ fn moment_card(
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(format!("#{}", m.rank)).color(MUTED));
                                 ui.label(RichText::new(&m.attacker_name).strong());
-                                for (text, color) in kind_chips(m) {
-                                    theme::chip(ui, &text, color);
-                                }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let mut on = marked;
                                     if ui
@@ -1026,6 +1023,10 @@ fn moment_card(
                             ui.label(RichText::new(line).color(MUTED));
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
+                                let kinds = kind_chips(m);
+                                for (text, color) in &kinds {
+                                    theme::chip(ui, text, *color);
+                                }
                                 let mut tags: Vec<&str> = Vec::new();
                                 for k in &m.kills {
                                     for t in &k.tags {
@@ -1035,7 +1036,9 @@ fn moment_card(
                                     }
                                 }
                                 for t in tags {
-                                    theme::chip(ui, t, theme::tag_color(t));
+                                    if !kinds.iter().any(|(k, _)| k == t) {
+                                        theme::chip(ui, t, theme::tag_color(t));
+                                    }
                                 }
                             });
                         });
