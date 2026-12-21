@@ -102,6 +102,9 @@ pub struct Account {
     pub auto_clips: bool,
     /// The player said "Not now" to installing the app.
     pub install_hidden: bool,
+    /// What CS2 draws over the clips (`kill_feed`, `hidden`, `full`).
+    /// Empty: the `[capture]` setting.
+    pub hud: String,
 }
 
 impl fmt::Debug for Account {
@@ -118,6 +121,7 @@ impl fmt::Debug for Account {
             .field("clips_dir", &self.clips_dir)
             .field("auto_clips", &self.auto_clips)
             .field("install_hidden", &self.install_hidden)
+            .field("hud", &self.hud)
             .finish()
     }
 }
@@ -211,6 +215,18 @@ impl Account {
         } else {
             PathBuf::from(self.watch_dir.trim())
         }
+    }
+
+    /// The settings to record with: `settings` with this player's choices.
+    pub fn recording_settings(
+        &self,
+        settings: &crate::config::Settings,
+    ) -> crate::config::Settings {
+        let mut s = settings.clone();
+        if let Some(h) = crate::capture::Hud::from_key(&self.hud) {
+            s.capture.hud = h;
+        }
+        s
     }
 
     pub fn cs2_console_addr(&self) -> &str {

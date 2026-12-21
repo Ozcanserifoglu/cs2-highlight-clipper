@@ -476,6 +476,14 @@ impl ClipperApp {
                     .small()
                     .color(MUTED),
             );
+            let checking = self.updater.busy();
+            if ui
+                .add_enabled(!checking, egui::Button::new("Check for updates").small())
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.updater.check_now(&ctx);
+            }
             if self.matches.busy() || self.matches.watching {
                 ui.horizontal(|ui| {
                     if self.matches.busy() {
@@ -638,6 +646,9 @@ impl ClipperApp {
                         }
                         Banner::Failed(e) => {
                             ui.label(RichText::new(format!("Update failed: {e}")).color(RED));
+                        }
+                        Banner::Note(n) => {
+                            ui.label(n);
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

@@ -33,8 +33,9 @@ impl ScanStop {
         match self {
             ScanStop::UpToDate | ScanStop::Limit => None,
             ScanStop::BadAuth => Some(
-                "Steam turned down the match history auth code. Check it, or make a new one \
-                 on Steam Support."
+                "Steam turned down the match history auth code: it does not belong to this \
+                 SteamID64. Copy it again from Steam Support (Counter-Strike 2, match history), \
+                 signed in to the same Steam account."
                     .into(),
             ),
             ScanStop::RelayKey => Some(

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align, Layout, RichText, ScrollArea};
 
 use cs2_clipper::best::{self, Candidate};
+use cs2_clipper::capture::Hud;
 use cs2_clipper::config::Settings;
 use cs2_clipper::fetch::account::steam_relay;
 use cs2_clipper::fetch::gc::SavedReply;
@@ -202,8 +203,8 @@ impl MatchesView {
         if self.rec_busy() || !self.save_account() {
             return;
         }
-        let settings = settings.clone();
         let a = self.account.clone();
+        let settings = a.recording_settings(settings);
         self.start_rec(ctx, true, move |home, log| {
             let out = a.clips_dir(home);
             record_and_finish(
@@ -258,8 +259,8 @@ impl MatchesView {
             return;
         }
         let picks = self.best.picks.clone();
-        let settings = settings.clone();
         let a = self.account.clone();
+        let settings = a.recording_settings(settings);
         self.start_rec(ctx, true, move |home, log| {
             log("Reading the demos for the montage");
             let m = best::montage(&picks, &settings).map_err(|e| format!("{e:#}"))?;
@@ -738,6 +739,30 @@ impl MatchesView {
             &clips_hint,
         );
         if ui
+            .button(format!("{}  Open the videos folder", icon::FOLDER_OPEN))
+            .clicked()
+        {
+            let dir = self.account.clips_dir(&self.home);
+            if let Err(e) = open_folder(&dir) {
+                self.message = Some((format!("Could not open {}: {e:#}", dir.display()), true));
+            }
+        }
+        let current = Hud::from_key(&self.account.hud).unwrap_or(settings.capture.hud);
+        egui::ComboBox::from_label("On screen in clips")
+            .selected_text(current.label())
+            .show_ui(ui, |ui| {
+                for h in Hud::ALL {
+                    if ui.selectable_label(h == current, h.label()).clicked() {
+                        self.account.hud = h.key().to_string();
+                    }
+                }
+            })
+            .response
+            .on_hover_text(
+                "Kill feed only hides the HUD and the X-ray outlines but keeps the crosshair \
+                 and kill feed. Nothing hides those too.",
+            );
+        if ui
             .add_enabled(!self.rec_busy(), egui::Button::new("Check recording setup"))
             .on_hover_text("Gets ffmpeg if this PC has none. Does not need CS2 open")
             .clicked()
@@ -1131,4 +1156,20 @@ fn entry_card(ui: &mut egui::Ui, e: &Entry) -> Option<PathBuf> {
         });
     });
     open
+}
+
+/// Show `dir` in Explorer (Finder, the file manager), making it first.
+pub fn open_folder(dir: &std::path::Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let opener = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    // Explorer answers 1 even when it opened the folder, so only a failure
+    // to start counts.
+    cs2_clipper::tools::command(opener).arg(dir).spawn()?;
+    Ok(())
 }

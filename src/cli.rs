@@ -344,6 +344,8 @@ pub fn run() -> Result<ExitCode> {
                 real_time: !dry_run,
                 out_dir: Some(out.clone()),
                 cancel: None,
+                setup: file_cfg.capture.hud.setup(),
+                cleanup: cs2_clipper::capture::Hud::restore(),
             };
             let capture = !manual && !dry_run;
             let tools = if capture {

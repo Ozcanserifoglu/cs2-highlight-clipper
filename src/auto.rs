@@ -117,6 +117,7 @@ pub fn run(
     log: &mut dyn FnMut(&str),
 ) -> Result<String> {
     let account = Account::load(home)?;
+    let settings = &account.recording_settings(settings);
     let mut lib = Library::load(home)?;
     let work = pending(&lib, &settings.auto);
     let clips_dir = account.clips_dir(home);

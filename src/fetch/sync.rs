@@ -208,6 +208,17 @@ pub fn check_steam(ctx: &mut Ctx) -> Result<Report> {
     }
     report.more_left = scan.stop == ScanStop::Limit;
     report.problem = scan.stop.problem();
+    if scan.stop == ScanStop::BadAuth
+        && let Some(active) = crate::cs2::steam_account()
+        && active != (steamid & 0xffff_ffff) as u32
+    {
+        report.problem = Some(format!(
+            "Steam turned down the match history auth code. Steam on this PC is signed in to \
+             another account than SteamID64 {steamid}; the code has to come from the same \
+             account as the SteamID. Sign in through Steam again, or make the code on that \
+             account."
+        ));
+    }
     (ctx.log)(&match report.new_codes {
         0 => "No new matches on Steam".to_string(),
         n => format!("Steam lists {n} new match(es)"),

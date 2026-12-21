@@ -1,5 +1,7 @@
 CS Clipper, <https://csclipper.com>.
 
+New in 0.6.0: clips record the moment you picked. The app now waits until CS2 has loaded the demo and reached each moment before it records, where before a slow start or a long jump could leave a clip ending before the kill. Clips hide the HUD by default and keep the crosshair and kill feed; **On screen in clips** on My matches switches that. **Check for updates** sits under the version number, and **Open the videos folder** shows where the clips went. When Steam turns down the match history code, the app says whether Steam on this PC is signed in to another account.
+
 New in 0.5.2: when a Steam check finds nothing because of a problem, the message shows in red. If the CS Clipper server cannot reach Steam, the app now says so instead of blaming your match history code.
 
 New in 0.5.1: the Install button works on every Windows 10 and 11 PC. In 0.5.0 it copied the program but stopped at the shortcuts with a long PowerShell error; press Install again and it finishes. If a shortcut still cannot be made, the app says which one in one line, with the full text behind "Show details". The app now asks Steam through the CS Clipper server by default, so the Steam Web API key field is gone.

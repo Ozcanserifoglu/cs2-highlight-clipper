@@ -39,7 +39,7 @@ The program is not signed yet, so Windows SmartScreen may say it comes from an u
 
 ### Updates
 
-When the app starts, it asks GitHub for the latest release. If there is a newer one, a bar at the top offers **Update**: the app downloads the new program, checks it against the `.sha256` file published with it, puts it in place of the old one and asks you to restart. From the command line, `cs2clip update` does the same and `cs2clip update --check` only reports. Builds made with `cargo build` (debug) never check, and setting `CS2CLIP_NO_UPDATE` turns the check off. If GitHub cannot be reached, or the repository is private, the app says nothing.
+When the app starts, it asks GitHub for the latest release, and **Check for updates** at the bottom of the sidebar asks again at any time. If there is a newer one, a bar at the top offers **Update**: the app downloads the new program, checks it against the `.sha256` file published with it, puts it in place of the old one and asks you to restart. From the command line, `cs2clip update` does the same and `cs2clip update --check` only reports. Builds made with `cargo build` (debug) never check, and setting `CS2CLIP_NO_UPDATE` turns the check off. If GitHub cannot be reached, or the repository is private, the app says nothing.
 
 ### Releasing
 
@@ -79,7 +79,11 @@ Keep CS2 in fullscreen windowed or windowed mode on your main monitor; the app r
 
 There is nothing to install. The first time you record, the app downloads ffmpeg (about 200 MB, the static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds)), checks it against the published checksum and keeps it in the app folder. **Check recording setup** in the Recording box on My matches does that ahead of time, without opening CS2. An ffmpeg you already have on PATH is used when it has the `ddagrab` grabber.
 
-Then open a demo, tick moments and press **Record**. Progress shows in the status bar. When the last view is done, the videos are in the folder set under **Videos go to**.
+Then open a demo, tick moments and press **Record**. Progress shows in the status bar. When the last view is done, the videos are in the folder set under **Videos go to** (by default `%APPDATA%\cs2clip\clips`); **Open the videos folder** shows it in Explorer.
+
+Before each view the app asks CS2 which tick the demo is on (`demo_info`) and waits until it gets there, so a slow first start of CS2 or a long jump through the demo does not cut a clip short. Everything sent to CS2 and printed back is kept in `cs2-console.log` in the videos folder.
+
+**On screen in clips** sets what CS2 draws over the game: **Kill feed only** (the default) hides the HUD and the X-ray outlines and keeps the crosshair and kill feed, **Nothing** hides those too, and **Full HUD** shows everything. The command line reads it from `hud = "kill_feed"`, `"hidden"` or `"full"` under `[capture]`.
 
 From the command line:
 

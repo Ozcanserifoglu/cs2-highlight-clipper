@@ -44,6 +44,37 @@ pub fn parse_reg_value(out: &str, name: &str) -> Option<String> {
     })
 }
 
+/// The account Steam on this PC is signed in to (the low 32 bits of the
+/// SteamID64), from the registry. `None` off Windows or when nobody is.
+pub fn steam_account() -> Option<u32> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let out = crate::tools::command("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Valve\Steam\ActiveProcess",
+            "/v",
+            "ActiveUser",
+        ])
+        .output()
+        .ok()?;
+    parse_dword(&parse_reg_value(
+        &String::from_utf8_lossy(&out.stdout),
+        "ActiveUser",
+    )?)
+    .filter(|&id| id != 0)
+}
+
+/// A `REG_DWORD` as `reg query` prints it (`0x1a2b3c`).
+pub fn parse_dword(v: &str) -> Option<u32> {
+    let v = v.trim();
+    match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None => v.parse().ok(),
+    }
+}
+
 /// Whether a `tasklist` listing shows CS2.
 pub fn lists_cs2(tasklist: &str) -> bool {
     tasklist
@@ -148,6 +179,15 @@ pub fn connect_or_launch(addr: &str, wait: Duration, log: &mut dyn FnMut(&str)) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_registry_dwords() {
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\Valve\\Steam\\ActiveProcess\r\n    ActiveUser    REG_DWORD    0x1b0f2a3f\r\n";
+        let v = parse_reg_value(out, "ActiveUser").unwrap();
+        assert_eq!(parse_dword(&v), Some(0x1b0f2a3f));
+        assert_eq!(parse_dword("12"), Some(12));
+        assert_eq!(parse_dword("0xzz"), None);
+    }
 
     #[test]
     fn steam_gets_insecure_and_the_console_port() {

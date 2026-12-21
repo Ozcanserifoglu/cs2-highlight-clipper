@@ -37,6 +37,77 @@ pub struct CaptureSettings {
     pub load_wait_s: f32,
     /// Seconds CS2 gets after jumping to a tick, before recording.
     pub seek_wait_s: f32,
+    /// What CS2 draws over the game while recording.
+    pub hud: Hud,
+}
+
+/// What CS2 draws over the game in the clips.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hud {
+    /// Only the crosshair and the kill feed, the usual look for clips.
+    #[default]
+    KillFeed,
+    /// No HUD at all: no kill feed, no crosshair.
+    Hidden,
+    /// Everything, as when watching a demo.
+    Full,
+}
+
+impl Hud {
+    pub const ALL: [Hud; 3] = [Hud::KillFeed, Hud::Hidden, Hud::Full];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Hud::KillFeed => "Kill feed only",
+            Hud::Hidden => "Nothing",
+            Hud::Full => "Full HUD",
+        }
+    }
+
+    /// Console commands that set it up once the demo has loaded. Both
+    /// hiding modes also turn off the spectator X-ray outlines.
+    pub fn setup(self) -> Vec<String> {
+        let lines: &[&str] = match self {
+            Hud::KillFeed => &[
+                "cl_drawhud 1",
+                "cl_draw_only_deathnotices 1",
+                "spec_show_xray 0",
+            ],
+            Hud::Hidden => &[
+                "sv_cheats 1",
+                "cl_draw_only_deathnotices 0",
+                "cl_drawhud 0",
+                "spec_show_xray 0",
+            ],
+            Hud::Full => &["cl_drawhud 1", "cl_draw_only_deathnotices 0"],
+        };
+        lines.iter().map(|l| l.to_string()).collect()
+    }
+
+    /// Put the HUD back, for a CS2 the player keeps using.
+    pub fn restore() -> Vec<String> {
+        [
+            "cl_drawhud 1",
+            "cl_draw_only_deathnotices 0",
+            "spec_show_xray 1",
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    /// The name used in settings files and `account.toml`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Hud::KillFeed => "kill_feed",
+            Hud::Hidden => "hidden",
+            Hud::Full => "full",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Hud> {
+        Hud::ALL.into_iter().find(|h| h.key() == key.trim())
+    }
 }
 
 impl Default for CaptureSettings {
@@ -51,6 +122,7 @@ impl Default for CaptureSettings {
             start_wait_s: 0.7,
             load_wait_s: 20.0,
             seek_wait_s: 2.0,
+            hud: Hud::default(),
         }
     }
 }

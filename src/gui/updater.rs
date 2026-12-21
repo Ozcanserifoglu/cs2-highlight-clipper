@@ -15,12 +15,17 @@ enum State {
     Installing(Receiver<Result<PathBuf, String>>),
     Installed(PathBuf),
     Failed(String),
+    /// The answer to a check the player asked for.
+    Note(String),
 }
 
 pub struct Updater {
     state: State,
     /// The user closed the banner.
     pub dismissed: bool,
+    /// The player pressed Check for updates, so say how it went even when
+    /// there is nothing new.
+    manual: bool,
 }
 
 impl Default for Updater {
@@ -28,6 +33,7 @@ impl Default for Updater {
         Updater {
             state: State::Idle,
             dismissed: false,
+            manual: false,
         }
     }
 }
@@ -38,6 +44,7 @@ pub enum Banner<'a> {
     Installing,
     Installed,
     Failed(&'a str),
+    Note(&'a str),
 }
 
 impl Updater {
@@ -54,6 +61,21 @@ impl Updater {
             ctx.request_repaint();
         });
         self.state = State::Checking(rx);
+    }
+
+    /// A check the player asked for: shows a line even when nothing is new.
+    pub fn check_now(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
+        self.manual = true;
+        self.dismissed = false;
+        self.start_check(ctx);
+    }
+
+    /// Checking or downloading right now.
+    pub fn busy(&self) -> bool {
+        matches!(self.state, State::Checking(_) | State::Installing(_))
     }
 
     pub fn install(&mut self, ctx: &egui::Context) {
@@ -87,9 +109,20 @@ impl Updater {
                 if let Ok(c) = rx.try_recv() {
                     // No network, a private repository or GitHub's rate limit
                     // are not worth bothering anyone about.
+                    let manual = std::mem::take(&mut self.manual);
                     self.state = match c {
                         Check::Newer(r) => State::Available(r),
-                        _ => State::Idle,
+                        _ if !manual => State::Idle,
+                        Check::UpToDate | Check::NoReleases => State::Note(format!(
+                            "You have the latest version, {}.",
+                            env!("CARGO_PKG_VERSION")
+                        )),
+                        Check::RateLimited => State::Note(
+                            "GitHub asked to wait before checking again. Try in an hour.".into(),
+                        ),
+                        Check::Failed(e) => {
+                            State::Note(format!("Could not check for updates: {e}"))
+                        }
                     };
                 }
             }
@@ -114,6 +147,7 @@ impl Updater {
             State::Installing(_) => Some(Banner::Installing),
             State::Installed(_) => Some(Banner::Installed),
             State::Failed(e) => Some(Banner::Failed(e)),
+            State::Note(n) => Some(Banner::Note(n)),
             _ => None,
         }
     }

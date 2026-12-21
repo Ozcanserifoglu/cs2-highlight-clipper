@@ -96,7 +96,7 @@ pub fn next_code_url(api_key: &str, steamid: u64, auth_code: &str, known_code: &
         "https://api.steampowered.com/ICSGOPlayers_730/GetNextMatchSharingCode/v1?key={}&steamid={}&steamidkey={}&knowncode={}",
         enc(api_key),
         steamid,
-        enc(auth_code),
+        enc(&auth_code.trim().to_ascii_uppercase()),
         enc(known_code)
     )
 }
@@ -107,7 +107,7 @@ pub fn relay_next_code_url(relay: &str, steamid: u64, auth_code: &str, known_cod
         "{}/v1/next-code?steamid={}&steamidkey={}&knowncode={}",
         relay.trim_end_matches('/'),
         steamid,
-        enc(auth_code),
+        enc(&auth_code.trim().to_ascii_uppercase()),
         enc(known_code)
     )
 }
