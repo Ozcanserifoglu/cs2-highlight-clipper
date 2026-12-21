@@ -1,5 +1,7 @@
 CS Clipper, <https://csclipper.com>.
 
+New in 0.5.2: when a Steam check finds nothing because of a problem, the message shows in red. If the CS Clipper server cannot reach Steam, the app now says so instead of blaming your match history code.
+
 New in 0.5.1: the Install button works on every Windows 10 and 11 PC. In 0.5.0 it copied the program but stopped at the shortcuts with a long PowerShell error; press Install again and it finishes. If a shortcut still cannot be made, the app says which one in one line, with the full text behind "Show details". The app now asks Steam through the CS Clipper server by default, so the Steam Web API key field is gone.
 
 New in 0.5.0: CS Clipper has a new logo, on the program icon, in the app and on csclipper.com. The app looks like the site too, with the same colours and heading font. The first start offers to install it with a desktop shortcut and a Start menu entry.

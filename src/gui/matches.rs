@@ -388,8 +388,15 @@ impl MatchesView {
                 pause: Duration::from_millis(1500),
                 log,
             })
-            .map(|r| r.sentence())
             .map_err(|e| format!("{e:#}"))
+            .and_then(|r| {
+                // A problem with nothing found is an error: show it in red.
+                if r.problem.is_some() && r.new_codes == 0 {
+                    Err(r.sentence())
+                } else {
+                    Ok(r.sentence())
+                }
+            })
         });
     }
 

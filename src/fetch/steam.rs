@@ -17,6 +17,8 @@ pub enum ScanStop {
     Limit,
     /// 403: the auth code is wrong or was revoked.
     BadAuth,
+    /// The CS Clipper server's own Steam key was turned down.
+    RelayKey,
     /// 412: Steam does not accept the known share code for this player.
     BadKnownCode,
     /// 429 / 503: Steam asks us to slow down.
@@ -33,6 +35,11 @@ impl ScanStop {
             ScanStop::BadAuth => Some(
                 "Steam turned down the match history auth code. Check it, or make a new one \
                  on Steam Support."
+                    .into(),
+            ),
+            ScanStop::RelayKey => Some(
+                "The CS Clipper server could not ask Steam right now. Your codes are fine; \
+                 try again later."
                     .into(),
             ),
             ScanStop::BadKnownCode => Some(
@@ -108,6 +115,7 @@ pub fn scan_new_codes(http: &dyn Http, req: &ScanRequest) -> Result<Scan> {
             }
             NextCode::UpToDate => ScanStop::UpToDate,
             NextCode::BadAuth => ScanStop::BadAuth,
+            NextCode::RelayKey => ScanStop::RelayKey,
             NextCode::BadKnownCode => ScanStop::BadKnownCode,
             NextCode::RetryLater => ScanStop::RetryLater,
             NextCode::Other(s) => ScanStop::Other(s),

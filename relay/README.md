@@ -2,7 +2,7 @@
 
 A Cloudflare Worker that lets CS Clipper ask Steam for new matches without each player making a Steam Web API key. It holds one key, takes the SteamID, match history code and last share code from the app, passes them to `GetNextMatchSharingCode`, and returns Steam's answer unchanged. It keeps and logs nothing.
 
-`GET /v1/next-code?steamid=…&steamidkey=…&knowncode=…` answers like the Steam call. `GET /health` answers `{"ok":true}`.
+`GET /v1/next-code?steamid=…&steamidkey=…&knowncode=…` answers like the Steam call. `GET /health` answers `{"ok":true}`. `GET /v1/key-check` answers `{"key":"ok"}` when Steam accepts the worker's key, and `{"key":"rejected"}` when it does not. Steam answers 403 for a wrong key and for a wrong match history code alike, so when `next-code` gets a 403 the worker checks its key and answers 502 `{"error":"relay_key"}` if the key is the problem.
 
 ## Deploying
 

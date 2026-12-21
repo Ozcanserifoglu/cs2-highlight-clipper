@@ -124,6 +124,8 @@ pub enum NextCode {
     BadKnownCode,
     /// 429 / 503: slow down and retry later.
     RetryLater,
+    /// 502 from the CS Clipper relay: Steam turned down the relay's own key.
+    RelayKey,
     Other(u16),
 }
 
@@ -143,6 +145,7 @@ pub fn parse_next_code(status: u16, body: &str) -> NextCode {
         403 => NextCode::BadAuth,
         412 => NextCode::BadKnownCode,
         429 | 503 => NextCode::RetryLater,
+        502 if body.contains("relay_key") => NextCode::RelayKey,
         s => NextCode::Other(s),
     }
 }
@@ -225,6 +228,11 @@ mod tests {
         );
         assert_eq!(parse_next_code(202, ""), NextCode::UpToDate);
         assert_eq!(parse_next_code(403, ""), NextCode::BadAuth);
+        assert_eq!(
+            parse_next_code(502, r#"{"error":"relay_key"}"#),
+            NextCode::RelayKey
+        );
+        assert_eq!(parse_next_code(502, "bad gateway"), NextCode::Other(502));
         assert_eq!(parse_next_code(412, ""), NextCode::BadKnownCode);
         assert_eq!(parse_next_code(429, ""), NextCode::RetryLater);
     }
