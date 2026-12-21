@@ -14,6 +14,10 @@ const DEMO: &str = "demos/test_demo.dem";
 fn mirage_test_demo() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(DEMO);
     if !path.exists() {
+        assert!(
+            std::env::var_os("CS2CLIP_REQUIRE_DEMO").is_none(),
+            "{DEMO} is missing and CS2CLIP_REQUIRE_DEMO is set"
+        );
         eprintln!("skipping: {DEMO} not found (run scripts/fetch-test-demo.sh)");
         return;
     }

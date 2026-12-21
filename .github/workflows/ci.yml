@@ -1,0 +1,55 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  linux:
+    name: fmt, clippy, test (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Fail instead of skipping when the test demo did not download.
+      CS2CLIP_REQUIRE_DEMO: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: cache test demo
+        uses: actions/cache@v4
+        with:
+          path: demos/test_demo.dem
+          key: test-demo-mirage-v1
+      - name: fetch test demo
+        run: sh scripts/fetch-test-demo.sh
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo test --all-features
+
+  windows:
+    name: build (windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --all-features
+      - run: cargo test --release --all-features --lib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cs2clip-windows
+          path: target/release/*.exe
+          retention-days: 14
