@@ -282,3 +282,39 @@ fn matches_screen_shows_best_and_recording() {
     h.get_by_label("Test OBS");
     h.get_by_label("OBS password");
 }
+
+#[test]
+fn obs_not_running_stays_in_the_recording_box() {
+    let home = tempfile::tempdir().unwrap();
+    // A port nobody listens on.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut app = matches_app(home.path());
+    app.view = View::Matches;
+    app.matches.account.obs_address = format!("127.0.0.1:{port}");
+    let mut h = harness(app);
+    h.run();
+    // Opening the screen does not touch OBS.
+    assert!(!h.state().matches.rec_busy());
+    assert!(h.state().matches.message.is_none());
+    h.get_by_label("Test OBS").scroll_to_me();
+    h.run();
+    h.get_by_label("Test OBS").click();
+    for _ in 0..100 {
+        h.run();
+        if !h.state().matches.rec_busy() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (text, err) = h.state().matches.rec_message.clone().unwrap();
+    assert!(err && text.starts_with("OBS is not answering"), "{text}");
+    assert!(!text.contains("os error"), "{text}");
+    // The library and the status bar stay quiet.
+    assert!(h.state().matches.message.is_none());
+    assert!(h.state().status.is_none());
+    assert_eq!(h.state().view, View::Matches);
+}

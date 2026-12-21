@@ -23,6 +23,14 @@ pub fn auth_string(password: &str, salt: &str, challenge: &str) -> String {
     B64.encode(Sha256::digest(format!("{secret}{challenge}").as_bytes()))
 }
 
+/// What to tell the user when nothing answers at `host`.
+pub fn not_answering(host: &str) -> String {
+    format!(
+        "OBS is not answering at {host}. Open OBS, then Tools > WebSocket Server \
+         Settings, tick Enable WebSocket server and press Apply."
+    )
+}
+
 pub struct Obs {
     ws: WebSocket<TcpStream>,
     next_id: u64,
@@ -41,13 +49,8 @@ impl Obs {
             .with_context(|| format!("reading the OBS address {host}"))?
             .next()
             .ok_or_else(|| anyhow!("no address for {host}"))?;
-        let stream =
-            TcpStream::connect_timeout(&sock, Duration::from_secs(3)).with_context(|| {
-                format!(
-                    "connecting to OBS at {host}. Is OBS open, with the WebSocket server on \
-                 (Tools > WebSocket Server Settings)?"
-                )
-            })?;
+        let stream = TcpStream::connect_timeout(&sock, Duration::from_secs(3))
+            .map_err(|_| anyhow!("{}", not_answering(&host)))?;
         stream.set_read_timeout(Some(Duration::from_secs(15)))?;
         let (ws, _) = tungstenite::client(format!("ws://{host}/"), stream)
             .map_err(|e| anyhow!("websocket handshake with OBS failed: {e}"))?;
@@ -263,6 +266,22 @@ mod tests {
             *fake.log.lock().unwrap(),
             ["GetVersion", "StartRecord", "StopRecord"]
         );
+    }
+
+    #[test]
+    fn closed_port_gets_a_plain_hint() {
+        // Bind and drop a listener to find a port nobody listens on.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let err = Obs::connect(&format!("127.0.0.1:{port}"), None)
+            .err()
+            .unwrap();
+        let text = format!("{err:#}");
+        assert!(text.starts_with("OBS is not answering"), "{text}");
+        assert!(!text.contains("os error"), "{text}");
     }
 
     #[test]

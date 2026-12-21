@@ -22,6 +22,29 @@ use cs2_clipper::record::record_and_finish;
 
 use super::theme::{self, ACCENT, BLUE, GREEN, MUTED, RED, icon};
 
+/// Run `work` on its own thread. Progress lines and the result come back
+/// through the returned job.
+fn spawn<F>(home: &Path, ctx: &egui::Context, work: F) -> Job
+where
+    F: FnOnce(&Path, &mut dyn FnMut(&str)) -> Result<String, String> + Send + 'static,
+{
+    let (tx, rx) = channel();
+    let home = home.to_path_buf();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let log_tx = tx.clone();
+        let log_ctx = ctx.clone();
+        let mut log = move |l: &str| {
+            let _ = log_tx.send(JobMsg::Log(l.to_string()));
+            log_ctx.request_repaint();
+        };
+        let result = work(&home, &mut log);
+        let _ = tx.send(JobMsg::Done(result));
+        ctx.request_repaint();
+    });
+    Job { rx }
+}
+
 /// How often the watched folder is read.
 const POLL_EVERY: Duration = Duration::from_secs(3);
 
@@ -42,6 +65,18 @@ pub struct MatchesView {
     saved: Account,
     pub library: Library,
     job: Option<Job>,
+    /// Recording runs on its own, so OBS and CS2 errors stay out of the
+    /// library and the library can keep working meanwhile.
+    rec_job: Option<Job>,
+    /// Last line from the recording, while it runs.
+    pub rec_progress: Option<String>,
+    /// How the last recording or OBS test ended. Shown in the Recording box.
+    pub rec_message: Option<(String, bool)>,
+    /// The same, once, for the status bar. The app takes it.
+    rec_result: Option<(String, bool)>,
+    /// Whether the running job is a recording (true) or the OBS test, whose
+    /// answer stays in the Recording box.
+    rec_announce: bool,
     /// Latest progress lines, newest last.
     pub log: VecDeque<String>,
     pub watching: bool,
@@ -73,6 +108,11 @@ impl Default for MatchesView {
             saved: Account::default(),
             library: Library::default(),
             job: None,
+            rec_job: None,
+            rec_progress: None,
+            rec_message: None,
+            rec_result: None,
+            rec_announce: false,
             log: VecDeque::new(),
             watching: false,
             watcher: None,
@@ -130,12 +170,12 @@ impl MatchesView {
         plans: Vec<RecordingPlan>,
         montage: bool,
     ) {
-        if self.busy() || !self.save_account() {
+        if self.rec_busy() || !self.save_account() {
             return;
         }
         let settings = settings.clone();
         let a = self.account.clone();
-        self.start(ctx, move |home, log| {
+        self.start_rec(ctx, true, move |home, log| {
             let out = a.clips_dir(home);
             record_and_finish(
                 &plans,
@@ -154,13 +194,13 @@ impl MatchesView {
 
     /// Plan and record a montage of the best moments in the library.
     fn record_best(&mut self, ctx: &egui::Context, settings: &Settings) {
-        if self.busy() || !self.save_account() {
+        if self.rec_busy() || !self.save_account() {
             return;
         }
         let picks = self.best.picks.clone();
         let settings = settings.clone();
         let a = self.account.clone();
-        self.start(ctx, move |home, log| {
+        self.start_rec(ctx, true, move |home, log| {
             log("Reading the demos for the montage");
             let m = best::montage(&picks, &settings).map_err(|e| format!("{e:#}"))?;
             let out = a.clips_dir(home);
@@ -180,11 +220,11 @@ impl MatchesView {
     }
 
     fn test_obs(&mut self, ctx: &egui::Context) {
-        if self.busy() || !self.save_account() {
+        if self.rec_busy() || !self.save_account() {
             return;
         }
         let a = self.account.clone();
-        self.start(ctx, move |_, _| {
+        self.start_rec(ctx, false, move |_, _| {
             Obs::connect(a.obs_addr(), Some(&a.obs_password))
                 .and_then(|mut o| o.version())
                 .map(|v| format!("OBS {v} answered. Ready to record"))
@@ -194,6 +234,26 @@ impl MatchesView {
 
     pub fn busy(&self) -> bool {
         self.job.is_some()
+    }
+
+    pub fn rec_busy(&self) -> bool {
+        self.rec_job.is_some()
+    }
+
+    /// How the last recording ended, once. For the status bar.
+    pub fn take_rec_result(&mut self) -> Option<(String, bool)> {
+        self.rec_result.take()
+    }
+
+    /// Like [`Self::start`], for recording and the OBS test.
+    fn start_rec<F>(&mut self, ctx: &egui::Context, announce: bool, work: F)
+    where
+        F: FnOnce(&Path, &mut dyn FnMut(&str)) -> Result<String, String> + Send + 'static,
+    {
+        self.rec_announce = announce;
+        self.rec_job = Some(spawn(&self.home, ctx, work));
+        self.rec_message = None;
+        self.rec_progress = None;
     }
 
     fn save_account(&mut self) -> bool {
@@ -221,22 +281,8 @@ impl MatchesView {
     where
         F: FnOnce(&Path, &mut dyn FnMut(&str)) -> Result<String, String> + Send + 'static,
     {
-        let (tx, rx) = channel();
-        let home = self.home.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let log_tx = tx.clone();
-            let log_ctx = ctx.clone();
-            let mut log = move |l: &str| {
-                let _ = log_tx.send(JobMsg::Log(l.to_string()));
-                log_ctx.request_repaint();
-            };
-            let result = work(&home, &mut log);
-            let _ = tx.send(JobMsg::Done(result));
-            ctx.request_repaint();
-        });
+        self.job = Some(spawn(&self.home, ctx, work));
         self.message = None;
-        self.job = Some(Job { rx });
     }
 
     pub fn check_steam(&mut self, ctx: &egui::Context, settings: &Settings) {
@@ -352,6 +398,27 @@ impl MatchesView {
                     self.saved.last_share_code = a.last_share_code;
                 }
                 self.reload_library();
+            }
+        }
+        if let Some(job) = &self.rec_job {
+            let mut done = None;
+            while let Ok(msg) = job.rx.try_recv() {
+                match msg {
+                    JobMsg::Log(l) => self.rec_progress = Some(l),
+                    JobMsg::Done(r) => done = Some(r),
+                }
+            }
+            if let Some(r) = done {
+                self.rec_job = None;
+                self.rec_progress = None;
+                let m = match r {
+                    Ok(s) => (s, false),
+                    Err(e) => (e, true),
+                };
+                if self.rec_announce {
+                    self.rec_result = Some(m.clone());
+                }
+                self.rec_message = Some(m);
             }
         }
         if let (Some(w), Some(at)) = (&mut self.watcher, self.next_poll)
@@ -570,12 +637,13 @@ impl MatchesView {
             &clips_hint,
         );
         if ui
-            .add_enabled(!self.busy(), egui::Button::new("Test OBS"))
+            .add_enabled(!self.rec_busy(), egui::Button::new("Test OBS"))
             .clicked()
         {
             let ctx = ui.ctx().clone();
             self.test_obs(&ctx);
         }
+        self.rec_status(ui);
 
         ui.add_space(10.0);
         let dirty = self.account != self.saved;
@@ -695,6 +763,23 @@ impl MatchesView {
 }
 
 impl MatchesView {
+    /// Progress of a running recording, or how the last one ended.
+    fn rec_status(&self, ui: &mut egui::Ui) {
+        if self.rec_busy() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                let line = self.rec_progress.as_deref().unwrap_or("Starting…");
+                ui.label(RichText::new(line).small().color(MUTED));
+            });
+        } else if let Some((text, err)) = &self.rec_message {
+            ui.label(
+                RichText::new(text)
+                    .small()
+                    .color(if *err { RED } else { GREEN }),
+            );
+        }
+    }
+
     fn best_card(&mut self, ui: &mut egui::Ui, settings: &Settings) {
         let mut go = false;
         theme::card().show(ui, |ui| {
@@ -706,7 +791,7 @@ impl MatchesView {
                     let n = self.best.picks.len();
                     go = ui
                         .add_enabled(
-                            !self.busy() && n >= 2,
+                            !self.rec_busy() && n >= 2,
                             theme::primary(format!("Record a montage of {n}")),
                         )
                         .on_hover_text(
@@ -729,6 +814,7 @@ impl MatchesView {
                 ),
             };
             ui.label(RichText::new(line).small().color(MUTED));
+            self.rec_status(ui);
             ui.add_space(4.0);
             for c in &self.best.picks {
                 ui.horizontal(|ui| {

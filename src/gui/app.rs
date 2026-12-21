@@ -514,6 +514,21 @@ impl ClipperApp {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        if let Some(r) = self.matches.take_rec_result() {
+            self.status = Some(r);
+        }
+        if self.matches.rec_busy() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                let line = self.matches.rec_progress.as_deref().unwrap_or("Starting…");
+                ui.label(
+                    RichText::new(format!("Recording: {line}"))
+                        .small()
+                        .color(MUTED),
+                );
+            });
+            return;
+        }
         ui.horizontal(|ui| match &self.status {
             Some((text, true)) => {
                 ui.label(
@@ -679,7 +694,7 @@ impl ClipperApp {
                 }
                 let record = ui
                     .add_enabled(
-                        n > 0 && !self.matches.busy(),
+                        n > 0 && !self.matches.rec_busy(),
                         egui::Button::new(format!("Record ({n})")),
                     )
                     .on_hover_text("Record the ticked moments with OBS and make the videos")
@@ -689,7 +704,6 @@ impl ClipperApp {
                 {
                     let ctx = ui.ctx().clone();
                     self.matches.record(&ctx, &self.settings, vec![plan], false);
-                    self.view = View::Matches;
                 }
                 if n > 0 && ui.button("Clear").clicked() {
                     self.marked.clear();

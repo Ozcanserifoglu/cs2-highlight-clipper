@@ -37,8 +37,12 @@ pub struct Netcon {
 
 impl Netcon {
     pub fn connect(addr: &str) -> Result<Netcon> {
-        let stream = TcpStream::connect(addr)
-            .with_context(|| format!("connecting to CS2 console at {addr}"))?;
+        let stream = TcpStream::connect(addr).map_err(|_| {
+            anyhow::anyhow!(
+                "CS2 is not answering at {addr}. In Steam, open Counter-Strike 2 > \
+                 Properties and add -netconport 2121 to the launch options, then start CS2."
+            )
+        })?;
         Ok(Netcon { stream })
     }
 }
@@ -195,10 +199,7 @@ pub fn record_and_finish(
 ) -> Result<Vec<PathBuf>> {
     let mut obs = Obs::connect(obs_address, Some(obs_password))?;
     log(&format!("connected to OBS {}", obs.version()?));
-    let mut con = Netcon::connect(cs2_console).context(
-        "Is CS2 running with the launch option -netconport 2121? Add it in Steam: \
-         Counter-Strike 2 > Properties > Launch options",
-    )?;
+    let mut con = Netcon::connect(cs2_console)?;
     let opts = RecordOptions {
         load_wait_s: 20.0,
         seek_wait_s: 2.0,
