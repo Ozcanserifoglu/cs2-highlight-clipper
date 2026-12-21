@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Layout, RichText, ScrollArea};
 
+use cs2_clipper::best::{self, Candidate};
 use cs2_clipper::config::Settings;
 use cs2_clipper::fetch::gc::SavedReply;
 use cs2_clipper::fetch::net::UreqHttp;
@@ -15,6 +16,9 @@ use cs2_clipper::fetch::steamgc::InAppGc;
 use cs2_clipper::fetch::sync::{Ctx, check_steam, import_file};
 use cs2_clipper::fetch::watch::FolderWatcher;
 use cs2_clipper::fetch::{Account, Entry, Library, Source, Status, app_dir};
+use cs2_clipper::obs::Obs;
+use cs2_clipper::plan::RecordingPlan;
+use cs2_clipper::record::record_and_finish;
 
 use super::theme::{self, ACCENT, BLUE, GREEN, MUTED, RED, icon};
 
@@ -45,7 +49,20 @@ pub struct MatchesView {
     next_poll: Option<Instant>,
     queue: VecDeque<PathBuf>,
     pub message: Option<(String, bool)>,
+    /// Best moments across the library, worked out when it loads.
+    pub best: BestView,
 }
+
+/// What the "Your best" card shows.
+#[derive(Default)]
+pub struct BestView {
+    pub picks: Vec<Candidate>,
+    pub usual: Option<f32>,
+    pub total: usize,
+}
+
+/// How many moments the "Your best" card lists and the montage takes.
+pub const BEST_N: usize = 5;
 
 impl Default for MatchesView {
     fn default() -> Self {
@@ -62,6 +79,7 @@ impl Default for MatchesView {
             next_poll: None,
             queue: VecDeque::new(),
             message: None,
+            best: BestView::default(),
         }
     }
 }
@@ -95,6 +113,83 @@ impl MatchesView {
             Ok(l) => self.library = l,
             Err(e) => self.message = Some((format!("{e:#}"), true)),
         }
+        let (all, _) = best::collect(&self.library);
+        let scores: Vec<f32> = all.iter().map(|c| c.moment.score).collect();
+        self.best = BestView {
+            picks: best::pick(&all, BEST_N, None, &[]),
+            usual: best::usual_level(&scores),
+            total: all.len(),
+        };
+    }
+
+    /// Record `plans` with OBS on a background thread, then make the videos.
+    pub fn record(
+        &mut self,
+        ctx: &egui::Context,
+        settings: &Settings,
+        plans: Vec<RecordingPlan>,
+        montage: bool,
+    ) {
+        if self.busy() || !self.save_account() {
+            return;
+        }
+        let settings = settings.clone();
+        let a = self.account.clone();
+        self.start(ctx, move |home, log| {
+            let out = a.clips_dir(home);
+            record_and_finish(
+                &plans,
+                montage,
+                &out,
+                a.cs2_console_addr(),
+                a.obs_addr(),
+                &a.obs_password,
+                &settings,
+                log,
+            )
+            .map(|made| format!("Made {} videos in {}", made.len(), out.display()))
+            .map_err(|e| format!("{e:#}"))
+        });
+    }
+
+    /// Plan and record a montage of the best moments in the library.
+    fn record_best(&mut self, ctx: &egui::Context, settings: &Settings) {
+        if self.busy() || !self.save_account() {
+            return;
+        }
+        let picks = self.best.picks.clone();
+        let settings = settings.clone();
+        let a = self.account.clone();
+        self.start(ctx, move |home, log| {
+            log("Reading the demos for the montage");
+            let m = best::montage(&picks, &settings).map_err(|e| format!("{e:#}"))?;
+            let out = a.clips_dir(home);
+            record_and_finish(
+                &m.plans,
+                true,
+                &out,
+                a.cs2_console_addr(),
+                a.obs_addr(),
+                &a.obs_password,
+                &settings,
+                log,
+            )
+            .map(|made| format!("Made {} videos in {}", made.len(), out.display()))
+            .map_err(|e| format!("{e:#}"))
+        });
+    }
+
+    fn test_obs(&mut self, ctx: &egui::Context) {
+        if self.busy() || !self.save_account() {
+            return;
+        }
+        let a = self.account.clone();
+        self.start(ctx, move |_, _| {
+            Obs::connect(a.obs_addr(), Some(&a.obs_password))
+                .and_then(|mut o| o.version())
+                .map(|v| format!("OBS {v} answered. Ready to record"))
+                .map_err(|e| format!("{e:#}"))
+        });
     }
 
     pub fn busy(&self) -> bool {
@@ -429,6 +524,59 @@ impl MatchesView {
             }
         }
 
+        ui.add_space(6.0);
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icon::VIDEO_CAMERA).size(18.0).color(ACCENT));
+            ui.label(RichText::new("Recording").size(17.0).strong());
+        });
+        ui.label(
+            RichText::new(
+                "CS2 plays each moment while OBS records it, then ffmpeg makes the videos. \
+                 In OBS, switch on Tools > WebSocket Server Settings. In Steam, add \
+                 -netconport 2121 to the CS2 launch options. ffmpeg has to be on PATH.",
+            )
+            .small()
+            .color(MUTED),
+        );
+        ui.add_space(6.0);
+        plain_field(
+            ui,
+            "OBS address",
+            &mut self.account.obs_address,
+            false,
+            "Empty: 127.0.0.1:4455",
+        );
+        plain_field(
+            ui,
+            "OBS password",
+            &mut self.account.obs_password,
+            true,
+            "Shown under Tools > WebSocket Server Settings > Show Connect Info.",
+        );
+        plain_field(
+            ui,
+            "CS2 console",
+            &mut self.account.cs2_console,
+            false,
+            "Empty: 127.0.0.1:2121",
+        );
+        let clips_hint = format!("Empty: {}", self.account.clips_dir(&self.home).display());
+        path_field(
+            ui,
+            "Videos go to",
+            &mut self.account.clips_dir,
+            true,
+            &clips_hint,
+        );
+        if ui
+            .add_enabled(!self.busy(), egui::Button::new("Test OBS"))
+            .clicked()
+        {
+            let ctx = ui.ctx().clone();
+            self.test_obs(&ctx);
+        }
+
         ui.add_space(10.0);
         let dirty = self.account != self.saved;
         ui.horizontal(|ui| {
@@ -524,6 +672,11 @@ impl MatchesView {
             return None;
         }
 
+        if !self.best.picks.is_empty() {
+            self.best_card(ui, settings);
+            ui.add_space(8.0);
+        }
+
         let mut open = None;
         let entries: Vec<Entry> = self.library.newest_first().into_iter().cloned().collect();
         ScrollArea::vertical()
@@ -539,6 +692,82 @@ impl MatchesView {
             });
         open
     }
+}
+
+impl MatchesView {
+    fn best_card(&mut self, ui: &mut egui::Ui, settings: &Settings) {
+        let mut go = false;
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon::TROPHY).size(18.0).color(ACCENT));
+                ui.label(RichText::new("Your best").size(17.0).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let n = self.best.picks.len();
+                    go = ui
+                        .add_enabled(
+                            !self.busy() && n >= 2,
+                            theme::primary(format!("Record a montage of {n}")),
+                        )
+                        .on_hover_text(
+                            "Records each moment with OBS, makes the clips and joins them, \
+                             best last",
+                        )
+                        .clicked();
+                });
+            });
+            let line = match self.best.usual {
+                Some(u) => format!(
+                    "Across {} moments in your matches. Your usual level is {u:.0}; \
+                     a + means the moment beats it.",
+                    self.best.total
+                ),
+                None => format!(
+                    "Across {} moments. After a few more matches this card also shows \
+                     your usual level.",
+                    self.best.total
+                ),
+            };
+            ui.label(RichText::new(line).small().color(MUTED));
+            ui.add_space(4.0);
+            for c in &self.best.picks {
+                ui.horizontal(|ui| {
+                    theme::score_badge(ui, c.moment.score, egui::vec2(40.0, 26.0), 14.0);
+                    if self.best.usual.is_some_and(|u| c.moment.score > u) {
+                        theme::chip(ui, "+", GREEN);
+                    }
+                    ui.label(RichText::new(&c.moment.title).strong());
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  ·  round {}  ·  {}",
+                            c.map,
+                            c.moment.round.unwrap_or(0),
+                            cs2_clipper::fetch::date(c.when)
+                        ))
+                        .color(MUTED),
+                    );
+                });
+            }
+        });
+        if go {
+            let ctx = ui.ctx().clone();
+            self.record_best(&ctx, settings);
+        }
+    }
+}
+
+/// A text field without a step number.
+fn plain_field(ui: &mut egui::Ui, label: &str, value: &mut String, secret: bool, hint: &str) {
+    let l = ui.label(RichText::new(label).strong());
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .password(secret)
+            .margin(egui::Margin::symmetric(8, 6))
+            .desired_width(f32::INFINITY),
+    )
+    .labelled_by(l.id);
+    ui.label(RichText::new(hint).small().color(MUTED));
+    ui.add_space(6.0);
 }
 
 fn field(

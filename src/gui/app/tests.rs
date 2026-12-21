@@ -238,3 +238,47 @@ fn update_banner_shows_and_hides() {
     h.run();
     assert!(h.state().updater.dismissed);
 }
+
+#[test]
+fn matches_screen_shows_best_and_recording() {
+    use cs2_clipper::fetch::{Entry, Library, Source, Status, Summary};
+    let home = tempfile::tempdir().unwrap();
+    let json = home.path().join("a.moments.json");
+    let moments: Vec<String> = (0..9)
+        .map(|i| {
+            format!(
+                r#"{{"score":{},"title":"peek {i}","attacker_name":"me","round":{i},"kinds":["peek"],"start_tick":{}}}"#,
+                50 + i * 5,
+                1000 * i
+            )
+        })
+        .collect();
+    std::fs::write(&json, format!("[{}]", moments.join(","))).unwrap();
+    let mut lib = Library::default();
+    let mut e = Entry::new("a".into(), Source::Folder, 1_766_275_200);
+    e.map = Some("de_nuke".into());
+    e.status = Status::Analyzed;
+    e.demo = Some(home.path().join("a.dem"));
+    e.summary = Some(Summary {
+        player: Some("me".into()),
+        moments: 9,
+        moments_file: Some(json),
+        ..Default::default()
+    });
+    lib.add(e);
+    lib.save(home.path()).unwrap();
+
+    let mut app = matches_app(home.path());
+    app.view = View::Matches;
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label("Your best");
+    h.get_by_label("peek 8");
+    h.get_by_label("Record a montage of 5");
+    // Usual level of 50..90 in steps of 5 is 80: only 85 and 90 beat it.
+    assert_eq!(h.state().matches.best.usual, Some(80.0));
+    assert_eq!(h.get_all_by_label("+").count(), 2);
+    h.get_by_label("Recording");
+    h.get_by_label("Test OBS");
+    h.get_by_label("OBS password");
+}

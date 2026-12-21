@@ -360,7 +360,13 @@ pub fn run() -> Result<ExitCode> {
             };
             let mut clips = Vec::new();
             for p in &plans {
-                clips.extend(record::run(p, con.as_mut(), recorder.as_mut(), &opts)?);
+                clips.extend(record::run(
+                    p,
+                    con.as_mut(),
+                    recorder.as_mut(),
+                    &opts,
+                    &mut |l| println!("{l}"),
+                )?);
             }
             if dry_run {
                 return Ok(ExitCode::SUCCESS);

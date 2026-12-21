@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
-use crate::finish::{RecordedClip, RecordedPov};
+use crate::config::Settings;
+use crate::finish::{Recorded, RecordedClip, RecordedPov, finish_all};
 use crate::obs::Obs;
 use crate::plan::RecordingPlan;
 
@@ -77,7 +78,7 @@ pub struct ObsRecorder(pub Obs);
 
 impl Recorder for ObsRecorder {
     fn start(&mut self, file: &str) -> Result<()> {
-        println!("# recording {file}");
+        let _ = file;
         self.0.start_record()
     }
     fn stop(&mut self) -> Result<Option<PathBuf>> {
@@ -105,6 +106,7 @@ pub fn run(
     console: &mut dyn Console,
     recorder: &mut dyn Recorder,
     opts: &RecordOptions,
+    log: &mut dyn FnMut(&str),
 ) -> Result<Vec<RecordedClip>> {
     let wait = |s: f32| {
         if opts.real_time && s > 0.0 {
@@ -121,10 +123,10 @@ pub fn run(
         .iter()
         .filter(|c| opts.ranks.is_empty() || opts.ranks.contains(&c.rank))
     {
-        println!(
+        log(&format!(
             "# clip {} ({}), score {}",
             clip.id, clip.summary, clip.score
-        );
+        ));
         let mut povs = Vec::new();
         for pov in &clip.povs {
             let (play_at, after) = split_console(&pov.console);
@@ -132,6 +134,7 @@ pub fn run(
                 console.send(line)?;
             }
             wait(opts.seek_wait_s);
+            log(&format!("recording {} ({:.1} s)", pov.file, pov.seconds));
             recorder.start(&pov.file)?;
             for line in after.iter().take(1) {
                 console.send(line)?;
@@ -175,6 +178,41 @@ pub fn run(
         });
     }
     Ok(done)
+}
+
+/// Record with OBS and make the finished videos: what the app's Record
+/// buttons run. `plans` share one output folder; `montage` joins them.
+#[allow(clippy::too_many_arguments)]
+pub fn record_and_finish(
+    plans: &[RecordingPlan],
+    montage: bool,
+    out: &Path,
+    cs2_console: &str,
+    obs_address: &str,
+    obs_password: &str,
+    settings: &Settings,
+    log: &mut dyn FnMut(&str),
+) -> Result<Vec<PathBuf>> {
+    let mut obs = Obs::connect(obs_address, Some(obs_password))?;
+    log(&format!("connected to OBS {}", obs.version()?));
+    let mut con = Netcon::connect(cs2_console).context(
+        "Is CS2 running with the launch option -netconport 2121? Add it in Steam: \
+         Counter-Strike 2 > Properties > Launch options",
+    )?;
+    let opts = RecordOptions {
+        load_wait_s: 20.0,
+        seek_wait_s: 2.0,
+        ranks: Vec::new(),
+        real_time: true,
+        out_dir: Some(out.to_path_buf()),
+    };
+    let mut rec = ObsRecorder(obs);
+    let mut clips = Vec::new();
+    for p in plans {
+        clips.extend(run(p, &mut con, &mut rec, &opts, log)?);
+    }
+    Recorded { clips, montage }.save(out)?;
+    finish_all(out, &settings.finish, log)
 }
 
 /// The plan's file name with the extension OBS used (mkv, mp4, mov...).
@@ -314,7 +352,7 @@ mod tests {
             real_time: false,
             out_dir: Some(out.path().to_path_buf()),
         };
-        let clips = run(&plan, &mut con, &mut rec, &opts).unwrap();
+        let clips = run(&plan, &mut con, &mut rec, &opts, &mut |_| {}).unwrap();
         assert_eq!(clips.len(), 1);
         let files: Vec<&str> = clips[0].povs.iter().map(|p| p.file.as_str()).collect();
         assert_eq!(files, ["01_r2_ann_500_ann.mkv", "01_r2_ann_500_ben.mkv"]);

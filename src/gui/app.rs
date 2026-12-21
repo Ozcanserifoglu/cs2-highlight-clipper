@@ -677,6 +677,20 @@ impl ClipperApp {
                     let m = self.marked_moments();
                     self.save_plan(m);
                 }
+                let record = ui
+                    .add_enabled(
+                        n > 0 && !self.matches.busy(),
+                        egui::Button::new(format!("Record ({n})")),
+                    )
+                    .on_hover_text("Record the ticked moments with OBS and make the videos")
+                    .on_disabled_hover_text("Tick some moments first");
+                if record.clicked()
+                    && let Some(plan) = self.plan_for(&self.marked_moments())
+                {
+                    let ctx = ui.ctx().clone();
+                    self.matches.record(&ctx, &self.settings, vec![plan], false);
+                    self.view = View::Matches;
+                }
                 if n > 0 && ui.button("Clear").clicked() {
                     self.marked.clear();
                 }
