@@ -5,13 +5,17 @@ use eframe::egui::{
     Stroke, TextStyle, Ui, Vec2,
 };
 
-pub const BG: Color32 = Color32::from_rgb(0x10, 0x12, 0x16);
-pub const PANEL: Color32 = Color32::from_rgb(0x16, 0x19, 0x1e);
-pub const CARD: Color32 = Color32::from_rgb(0x1c, 0x20, 0x26);
-pub const CARD_HOVER: Color32 = Color32::from_rgb(0x22, 0x27, 0x2e);
-pub const LINE: Color32 = Color32::from_rgb(0x2b, 0x31, 0x3a);
-pub const TEXT: Color32 = Color32::from_rgb(0xe8, 0xea, 0xed);
-pub const MUTED: Color32 = Color32::from_rgb(0x8d, 0x95, 0xa3);
+pub use egui_phosphor::regular as icon;
+
+/// Sidebar, the darkest layer.
+pub const NAV: Color32 = Color32::from_rgb(0x0b, 0x0d, 0x10);
+pub const BG: Color32 = Color32::from_rgb(0x0f, 0x11, 0x15);
+pub const PANEL: Color32 = Color32::from_rgb(0x14, 0x17, 0x1c);
+pub const CARD: Color32 = Color32::from_rgb(0x19, 0x1d, 0x23);
+pub const CARD_HOVER: Color32 = Color32::from_rgb(0x20, 0x25, 0x2c);
+pub const LINE: Color32 = Color32::from_rgb(0x26, 0x2b, 0x33);
+pub const TEXT: Color32 = Color32::from_rgb(0xec, 0xee, 0xf1);
+pub const MUTED: Color32 = Color32::from_rgb(0x87, 0x8f, 0x9c);
 pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0x9f, 0x43);
 pub const GREEN: Color32 = Color32::from_rgb(0x5f, 0xd3, 0x8d);
 pub const BLUE: Color32 = Color32::from_rgb(0x5a, 0xa9, 0xff);
@@ -19,14 +23,19 @@ pub const RED: Color32 = Color32::from_rgb(0xff, 0x6b, 0x6b);
 pub const PURPLE: Color32 = Color32::from_rgb(0xc0, 0x8c, 0xff);
 
 pub fn apply(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    ctx.set_fonts(fonts);
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|style| {
         style.interaction.selectable_labels = false;
-        style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-        style.spacing.button_padding = Vec2::new(10.0, 5.0);
+        style.spacing.item_spacing = Vec2::new(8.0, 7.0);
+        style.spacing.button_padding = Vec2::new(12.0, 6.0);
+        style.spacing.interact_size.y = 28.0;
+        style.spacing.scroll.floating = true;
         style.text_styles.insert(
             TextStyle::Heading,
-            FontId::new(20.0, FontFamily::Proportional),
+            FontId::new(22.0, FontFamily::Proportional),
         );
         style
             .text_styles
@@ -54,7 +63,7 @@ pub fn apply(ctx: &egui::Context) {
         v.hyperlink_color = ACCENT;
         v.selection.bg_fill = ACCENT.gamma_multiply(0.28);
         v.selection.stroke = Stroke::new(1.0, ACCENT);
-        let r = CornerRadius::same(6);
+        let r = CornerRadius::same(8);
         for w in [
             &mut v.widgets.noninteractive,
             &mut v.widgets.inactive,
@@ -68,7 +77,7 @@ pub fn apply(ctx: &egui::Context) {
         v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
         v.widgets.inactive.weak_bg_fill = CARD_HOVER;
         v.widgets.inactive.bg_fill = CARD_HOVER;
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x4a, 0x52, 0x5e));
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x33, 0x39, 0x43));
         v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x2c, 0x32, 0x3b);
         v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.6));
         v.widgets.active.weak_bg_fill = ACCENT.gamma_multiply(0.5);
@@ -143,7 +152,7 @@ pub fn tag_color(tag: &str) -> Color32 {
 
 /// Section title in small caps style.
 pub fn section(ui: &mut Ui, text: &str) {
-    ui.add_space(6.0);
+    ui.add_space(10.0);
     ui.label(
         RichText::new(text.to_uppercase())
             .small()
@@ -182,7 +191,103 @@ pub fn card_frame(selected: bool, hovered: bool) -> Frame {
         } else {
             CARD
         })
-        .stroke(Stroke::new(1.0, if selected { ACCENT } else { LINE }))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(10))
+        .stroke(Stroke::new(
+            1.0,
+            if selected {
+                ACCENT.gamma_multiply(0.8)
+            } else {
+                LINE
+            },
+        ))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(12))
+}
+
+/// Big filled button for the one main action on a screen.
+pub fn primary(text: impl Into<egui::WidgetText>) -> egui::Button<'static> {
+    egui::Button::new(text)
+        .fill(ACCENT.gamma_multiply(0.9))
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(8))
+        .min_size(Vec2::new(0.0, 34.0))
+}
+
+/// One entry of the sidebar: icon, label, and an accent bar when selected.
+pub fn nav_item(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 38.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let label_text = label.to_string();
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, &label_text)
+    });
+    let p = ui.painter();
+    if selected || resp.hovered() {
+        p.rect_filled(
+            rect,
+            CornerRadius::same(8),
+            if selected { CARD_HOVER } else { CARD },
+        );
+    }
+    if selected {
+        let bar = egui::Rect::from_min_size(
+            rect.left_top() + Vec2::new(0.0, 9.0),
+            Vec2::new(3.0, rect.height() - 18.0),
+        );
+        p.rect_filled(bar, CornerRadius::same(2), ACCENT);
+    }
+    let color = if selected { TEXT } else { MUTED };
+    p.text(
+        rect.left_center() + Vec2::new(16.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        glyph,
+        FontId::proportional(18.0),
+        if selected { ACCENT } else { MUTED },
+    );
+    p.text(
+        rect.left_center() + Vec2::new(44.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(14.5),
+        color,
+    );
+    resp
+}
+
+/// Title and a muted line under it, at the top of a screen.
+pub fn header(ui: &mut Ui, title: &str, subtitle: &str) {
+    ui.vertical(|ui| {
+        ui.label(RichText::new(title).size(22.0).strong());
+        if !subtitle.is_empty() {
+            ui.label(RichText::new(subtitle).color(MUTED));
+        }
+    });
+}
+
+/// Rounded card with a border, the building block of the screens.
+pub fn card() -> Frame {
+    Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, LINE))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(14))
+}
+
+/// Round numbered step marker, or a check mark when done.
+pub fn step_dot(ui: &mut Ui, n: usize, done: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+    let p = ui.painter();
+    let c = if done { GREEN } else { MUTED };
+    p.circle_filled(rect.center(), 11.0, c.gamma_multiply(0.18));
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        if done {
+            icon::CHECK.to_string()
+        } else {
+            n.to_string()
+        },
+        FontId::proportional(12.0),
+        c,
+    );
 }

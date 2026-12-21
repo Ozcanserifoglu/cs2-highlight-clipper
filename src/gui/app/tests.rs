@@ -11,7 +11,7 @@ use super::*;
 fn harness(app: ClipperApp) -> Harness<'static, ClipperApp> {
     Harness::builder()
         .with_size(egui::vec2(1360.0, 860.0))
-        .with_context_setup(crate::theme::apply)
+        .with_context_setup(crate::gui::theme::apply)
         .build_ui_state(|ui, app: &mut ClipperApp| app.show(ui), app)
 }
 
@@ -44,7 +44,7 @@ fn empty_window_asks_for_a_demo() {
     h.run();
     h.get_by_label("Open a CS2 demo");
     h.get_by_label("Choose a demo file");
-    h.get_by_label("Open demo…");
+    h.get_by(|n| n.label().is_some_and(|l| l.ends_with("Open demo…")));
 }
 
 #[test]
@@ -214,4 +214,27 @@ fn matches_screen_lists_the_library_and_opens_a_demo() {
     let s = h.state();
     assert_eq!(s.view, View::Highlights);
     assert!(s.loading.is_some() || s.status.is_some());
+}
+
+#[test]
+fn update_banner_shows_and_hides() {
+    let mut app = ClipperApp::default();
+    app.updater.set_available(cs2_clipper::update::Release {
+        version: cs2_clipper::update::Version(9, 9, 9),
+        tag: "v9.9.9".into(),
+        page: "https://github.com/o/r/releases/tag/v9.9.9".into(),
+        notes: String::new(),
+        exe_url: None,
+        sha256_url: None,
+    });
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label("Version 9.9.9 is out");
+    h.get_by_label("What's new");
+    h.get_by(|n| {
+        n.label().is_some_and(|l| l == "Hide") || n.description().is_some_and(|d| d == "Hide")
+    })
+    .click();
+    h.run();
+    assert!(h.state().updater.dismissed);
 }

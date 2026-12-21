@@ -1,21 +1,19 @@
 //! Asking Valve's Game Coordinator for a match's demo link.
 //!
 //! The Web API only hands out share codes. The demo link comes from the Game
-//! Coordinator, which only talks to a running, signed in Steam client. We
-//! use boiler-writter (github.com/akiver/boiler-writter, MIT) for that: it
-//! talks to the local Steam client through the Steamworks SDK and writes the
-//! `CMsgGCCStrike15_v2_MatchList` reply to a file. The user installs it
-//! themselves; we only run it.
+//! Coordinator, which only talks to a running, signed in Steam client. The
+//! talking happens in [`crate::fetch::steamgc`]; this module reads the
+//! `CMsgGCCStrike15_v2_MatchList` reply and runs the child process.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use source2_demo::proto::{CMsgGccStrike15V2MatchList, Message};
 
-use crate::download::{MatchInfo, boiler_writter_args};
+use crate::download::MatchInfo;
 
 /// Something that returns the raw `CMsgGCCStrike15_v2_MatchList` bytes
 /// for one match.
@@ -38,10 +36,10 @@ pub struct Replay {
 /// Read a `CMsgGCCStrike15_v2_MatchList`. `None` when it holds no match.
 pub fn parse_match_list(bytes: &[u8]) -> Result<Option<Replay>> {
     if bytes.is_empty() {
-        bail!("boiler-writter wrote an empty file");
+        bail!("the Steam lookup wrote an empty file");
     }
     let list = CMsgGccStrike15V2MatchList::decode(bytes)
-        .context("boiler-writter's file is not a match list")?;
+        .context("the Steam lookup did not return a match list")?;
     let Some(m) = list.matches.first() else {
         return Ok(None);
     };
@@ -67,104 +65,81 @@ pub fn parse_match_list(bytes: &[u8]) -> Result<Option<Replay>> {
     }))
 }
 
-/// Runs the boiler-writter program the user installed.
-pub struct BoilerWritter {
-    pub exe: PathBuf,
-    pub timeout: Duration,
-}
-
-impl BoilerWritter {
-    pub fn new(exe: impl Into<PathBuf>) -> Self {
-        BoilerWritter {
-            exe: exe.into(),
-            timeout: Duration::from_secs(90),
-        }
+/// Run `exe args` in `cwd` with extra `envs`, wait up to `timeout`, and
+/// return the bytes it wrote to `out_file`. On failure the error carries the
+/// last line it printed.
+pub fn run_child(
+    exe: &Path,
+    args: &[String],
+    cwd: &Path,
+    envs: &[(&str, &str)],
+    timeout: Duration,
+    out_file: &Path,
+) -> Result<Vec<u8>> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in envs {
+        cmd.env(k, v);
     }
-
-    pub fn check(&self) -> Result<()> {
-        if !self.exe.is_file() {
-            bail!(
-                "boiler-writter not found at {}. Download it from \
-                 github.com/akiver/boiler-writter/releases and set its path.",
-                self.exe.display()
-            );
-        }
-        Ok(())
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
-}
-
-impl MatchLookup for BoilerWritter {
-    fn lookup(&self, m: &MatchInfo) -> Result<Vec<u8>> {
-        self.check()?;
-        let out_dir = tempfile::tempdir().context("making a temp folder")?;
-        let out_file = out_dir.path().join("matchlist.bin");
-        let mut cmd = Command::new(&self.exe);
-        cmd.args(boiler_writter_args(&out_file, m))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // The Steamworks SDK looks for steam_appid.txt in the working folder,
-        // and the boiler-writter download ships one next to the program.
-        if let Some(dir) = self.exe.parent().filter(|d| !d.as_os_str().is_empty()) {
-            cmd.current_dir(dir);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("starting {}", self.exe.display()))?;
-        let read_pipe = |p: Option<Box<dyn Read + Send>>| {
-            std::thread::spawn(move || {
-                let mut s = String::new();
-                if let Some(mut p) = p {
-                    let _ = p.read_to_string(&mut s);
-                }
-                s
-            })
-        };
-        let out = read_pipe(child.stdout.take().map(|p| Box::new(p) as _));
-        let err = read_pipe(child.stderr.take().map(|p| Box::new(p) as _));
-
-        let start = Instant::now();
-        let status = loop {
-            if let Some(s) = child.try_wait()? {
-                break s;
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("starting {}", exe.display()))?;
+    let read_pipe = |p: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            if let Some(mut p) = p {
+                let _ = p.read_to_string(&mut s);
             }
-            if start.elapsed() > self.timeout {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!(
-                    "boiler-writter gave no answer in {} s. Is Steam open and signed in?",
-                    self.timeout.as_secs()
-                );
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        };
-        let text = format!(
-            "{} {}",
-            out.join().unwrap_or_default(),
-            err.join().unwrap_or_default()
-        );
-        let text = text.trim();
-        if !status.success() {
-            bail!(
-                "boiler-writter failed ({status}){}{}. Steam has to be open and signed in.",
-                if text.is_empty() { "" } else { ": " },
-                last_line(text)
-            );
-        }
-        std::fs::read(&out_file).with_context(|| {
-            format!(
-                "boiler-writter finished but wrote no file{}{}",
-                if text.is_empty() { "" } else { ": " },
-                last_line(text)
-            )
+            s
         })
+    };
+    let out = read_pipe(child.stdout.take().map(|p| Box::new(p) as _));
+    let err = read_pipe(child.stderr.take().map(|p| Box::new(p) as _));
+
+    let start = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!(
+                "Steam gave no answer in {} s. Is Steam open and signed in?",
+                timeout.as_secs()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let text = format!(
+        "{} {}",
+        out.join().unwrap_or_default(),
+        err.join().unwrap_or_default()
+    );
+    let text = text.trim();
+    if !status.success() {
+        if text.is_empty() {
+            bail!("asking Steam for the demo link failed ({status})");
+        }
+        bail!("{}", last_line(text).trim_start_matches("Error: "));
     }
+    std::fs::read(out_file).with_context(|| {
+        format!(
+            "the Steam lookup finished but wrote no file{}{}",
+            if text.is_empty() { "" } else { ": " },
+            last_line(text)
+        )
+    })
 }
 
 fn last_line(s: &str) -> &str {
@@ -187,7 +162,7 @@ pub fn demo_file_name(match_id: u64) -> String {
 }
 
 /// For tests and the CLI's `--gc-file` debugging aid: a lookup that reads
-/// a saved boiler-writter file.
+/// a saved Game Coordinator reply.
 pub struct SavedReply(pub PathBuf);
 
 impl MatchLookup for SavedReply {
@@ -285,52 +260,53 @@ pub(crate) mod tests {
         assert_eq!(r.url, None);
     }
 
-    #[test]
-    fn missing_program_is_a_clear_error() {
-        let bw = BoilerWritter::new("/nowhere/boiler-writter");
-        let m = crate::download::decode_share_code("CSGO-GADqf-jjyJ8-cSP2r-smZRo-TO2xK").unwrap();
-        let err = format!("{:#}", bw.lookup(&m).unwrap_err());
-        assert!(err.contains("not found"), "{err}");
+    #[cfg(unix)]
+    fn script(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("child.sh");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
     }
 
     #[cfg(unix)]
     #[test]
-    fn runs_the_program_and_reads_its_file() {
-        use std::os::unix::fs::PermissionsExt;
+    fn runs_a_child_and_reads_its_file() {
         let dir = tempfile::tempdir().unwrap();
         let reply = dir.path().join("reply.bin");
         std::fs::write(&reply, match_list(7, Some(URL), 3)).unwrap();
-        let script = dir.path().join("boiler-writter");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\n[ -f steam_appid.txt ] || exit 9\ncp '{}' \"$1\"\n",
+        std::fs::write(dir.path().join("steam_appid.txt"), "730").unwrap();
+        let exe = script(
+            dir.path(),
+            &format!(
+                "[ -f steam_appid.txt ] && [ \"$SteamAppId\" = 730 ] || exit 9\ncp '{}' \"$2\"",
                 reply.display()
             ),
+        );
+        let out = dir.path().join("out.bin");
+        let args = vec!["gc-lookup".to_string(), out.display().to_string()];
+        let bytes = run_child(
+            &exe,
+            &args,
+            dir.path(),
+            &[("SteamAppId", "730")],
+            Duration::from_secs(10),
+            &out,
         )
         .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(dir.path().join("steam_appid.txt"), "730").unwrap();
-        let bw = BoilerWritter::new(&script);
-        let m = crate::download::decode_share_code("CSGO-GADqf-jjyJ8-cSP2r-smZRo-TO2xK").unwrap();
-        let r = find_replay(&bw, &m).unwrap().unwrap();
+        let r = parse_match_list(&bytes).unwrap().unwrap();
         assert_eq!(r.url.as_deref(), Some(URL));
     }
 
     #[cfg(unix)]
     #[test]
-    fn reports_a_failing_program() {
-        use std::os::unix::fs::PermissionsExt;
+    fn reports_a_failing_child() {
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("boiler-writter");
-        std::fs::write(
-            &script,
-            "#!/bin/sh\necho 'Steam is not running' >&2\nexit 3\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let m = crate::download::decode_share_code("CSGO-GADqf-jjyJ8-cSP2r-smZRo-TO2xK").unwrap();
-        let err = format!("{:#}", BoilerWritter::new(&script).lookup(&m).unwrap_err());
-        assert!(err.contains("Steam is not running"), "{err}");
+        let exe = script(dir.path(), "echo 'Error: Steam is not running' >&2\nexit 3");
+        let out = dir.path().join("out.bin");
+        let err = run_child(&exe, &[], dir.path(), &[], Duration::from_secs(10), &out)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "Steam is not running");
     }
 }

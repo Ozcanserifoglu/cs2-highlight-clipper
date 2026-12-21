@@ -5,8 +5,8 @@
 //! 1. The Steam Web API (`GetNextMatchSharingCode`) lists the share codes of
 //!    matches played after the last code we know.
 //! 2. Each code decodes to `match_id / outcome_id / token`.
-//! 3. boiler-writter, run on a PC where Steam is open and signed in, asks the
-//!    Game Coordinator for the match. Its answer holds the `.dem.bz2` link.
+//! 3. The app asks the Game Coordinator for the match through the Steam
+//!    client on this PC (see [`steamgc`]). The answer holds the `.dem.bz2` link.
 //! 4. We download the demo, unpack it and analyse it.
 //!
 //! FACEIT has no open download API, so for FACEIT (or any other site) we
@@ -21,6 +21,7 @@ pub mod gc;
 pub mod library;
 pub mod net;
 pub mod steam;
+pub mod steamgc;
 pub mod sync;
 pub mod unpack;
 pub mod watch;

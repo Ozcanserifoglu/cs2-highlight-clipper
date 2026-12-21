@@ -208,7 +208,7 @@ pub fn check_steam(ctx: &mut Ctx) -> Result<Report> {
         }
         lib.save(ctx.dir)?;
         if let Some(problem) = stop {
-            // Steam or boiler-writter is not usable right now; the rest
+            // Steam is not usable right now; the rest
             // would fail the same way.
             report.problem = Some(match report.problem.take() {
                 Some(p) => format!("{p} {problem}"),
@@ -432,7 +432,6 @@ mod tests {
             steamid: "76561198000000001".into(),
             auth_code: "AAAA-BBBBB-CCCC".into(),
             last_share_code: START.into(),
-            boiler_writter: "boiler-writter".into(),
             demos_dir: dir.join("demos").display().to_string(),
             ..Default::default()
         };
@@ -525,7 +524,7 @@ mod tests {
         struct NoSteam;
         impl MatchLookup for NoSteam {
             fn lookup(&self, _m: &crate::download::MatchInfo) -> Result<Vec<u8>> {
-                bail!("boiler-writter failed: Steam is not running")
+                bail!("Steam is not running")
             }
         }
         let dir = tempfile::tempdir().unwrap();

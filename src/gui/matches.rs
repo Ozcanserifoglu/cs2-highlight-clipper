@@ -9,13 +9,14 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align, Layout, RichText, ScrollArea};
 
 use cs2_clipper::config::Settings;
-use cs2_clipper::fetch::gc::BoilerWritter;
+use cs2_clipper::fetch::gc::SavedReply;
 use cs2_clipper::fetch::net::UreqHttp;
+use cs2_clipper::fetch::steamgc::InAppGc;
 use cs2_clipper::fetch::sync::{Ctx, check_steam, import_file};
 use cs2_clipper::fetch::watch::FolderWatcher;
 use cs2_clipper::fetch::{Account, Entry, Library, Source, Status, app_dir};
 
-use crate::theme::{self, ACCENT, BLUE, CARD, GREEN, MUTED, RED};
+use super::theme::{self, ACCENT, BLUE, GREEN, MUTED, RED, icon};
 
 /// How often the watched folder is read.
 const POLL_EVERY: Duration = Duration::from_secs(3);
@@ -148,10 +149,9 @@ impl MatchesView {
             return;
         }
         let settings = settings.clone();
-        let exe = self.account.boiler_writter.clone();
         self.start(ctx, move |home, log| {
             let http = UreqHttp::default();
-            let gc = BoilerWritter::new(exe);
+            let gc = InAppGc::new().map_err(|e| format!("{e:#}"))?;
             check_steam(&mut Ctx {
                 dir: home,
                 http: &http,
@@ -174,7 +174,8 @@ impl MatchesView {
         let settings = settings.clone();
         self.start(ctx, move |home, log| {
             let http = UreqHttp::default();
-            let gc = BoilerWritter::new("");
+            // Imports never ask Steam.
+            let gc = SavedReply(PathBuf::new());
             let mut done = 0;
             let mut failed = 0;
             for f in &files {
@@ -279,12 +280,12 @@ impl MatchesView {
     /// Draw the screen. Returns a demo to open in the highlights screen.
     pub fn show(&mut self, ui: &mut egui::Ui, settings: &Settings) -> Option<PathBuf> {
         egui::Panel::left("account")
-            .default_size(330.0)
-            .min_size(280.0)
+            .default_size(360.0)
+            .min_size(300.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::PANEL)
-                    .inner_margin(egui::Margin::same(14)),
+                    .inner_margin(egui::Margin::same(16)),
             )
             .show(ui, |ui| {
                 ScrollArea::vertical()
@@ -297,25 +298,50 @@ impl MatchesView {
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin::same(12)),
+                    .inner_margin(egui::Margin::same(16)),
             )
             .show(ui, |ui| open = self.list(ui, settings));
         open
     }
 
     fn form(&mut self, ui: &mut egui::Ui, settings: &Settings) {
-        theme::section(ui, "Steam");
+        let a = &self.account;
+        let done = [
+            !a.steam_api_key.trim().is_empty(),
+            !a.steamid.trim().is_empty(),
+            !a.auth_code.trim().is_empty(),
+            !a.last_share_code.trim().is_empty(),
+        ];
+        let n_done = done.iter().filter(|d| **d).count();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(icon::GAME_CONTROLLER)
+                    .size(18.0)
+                    .color(ACCENT),
+            );
+            ui.label(RichText::new("Steam").size(17.0).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (text, color) = if n_done == 4 {
+                    ("Ready".to_string(), GREEN)
+                } else {
+                    (format!("{n_done} of 4 set"), MUTED)
+                };
+                theme::chip(ui, &text, color);
+            });
+        });
         ui.label(
             RichText::new(
                 "Valve keeps matchmaking and Premier demos for about a month. With these \
-                 filled in, the app finds your new matches and downloads them.",
+                 filled in, the app finds your new matches and downloads them while Steam \
+                 is open on this PC.",
             )
             .small()
             .color(MUTED),
         );
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         field(
             ui,
+            (1, done[0]),
             "Steam Web API key",
             &mut self.account.steam_api_key,
             true,
@@ -323,13 +349,15 @@ impl MatchesView {
         );
         field(
             ui,
+            (2, done[1]),
             "SteamID64",
             &mut self.account.steamid,
             false,
-            "17 digits starting with 7656119. Shown on your profile's account details.",
+            "17 digits starting with 7656119. Your account details page shows it.",
         );
         field(
             ui,
+            (3, done[2]),
             "Match history auth code",
             &mut self.account.auth_code,
             true,
@@ -338,22 +366,20 @@ impl MatchesView {
         );
         field(
             ui,
+            (4, done[3]),
             "Last share code",
             &mut self.account.last_share_code,
             false,
             "Share code of one of your recent matches (CSGO-xxxxx-...). The app moves it \
              forward on its own.",
         );
-        path_field(
-            ui,
-            "boiler-writter program",
-            &mut self.account.boiler_writter,
-            false,
-            "Download it from github.com/akiver/boiler-writter/releases. Steam has to be open \
-             and signed in while it runs.",
-        );
 
-        theme::section(ui, "Folders");
+        ui.add_space(6.0);
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icon::FOLDER_OPEN).size(18.0).color(ACCENT));
+            ui.label(RichText::new("Folders").size(17.0).strong());
+        });
         let demos_hint = format!("Empty: {}", self.account.demos_dir(&self.home).display());
         path_field(
             ui,
@@ -407,7 +433,7 @@ impl MatchesView {
         let dirty = self.account != self.saved;
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(dirty, egui::Button::new("Save"))
+                .add_enabled(dirty, theme::primary("Save"))
                 .on_disabled_hover_text("Nothing changed")
                 .clicked()
                 && self.save_account()
@@ -431,11 +457,19 @@ impl MatchesView {
     fn list(&mut self, ui: &mut egui::Ui, settings: &Settings) -> Option<PathBuf> {
         let missing = self.account.missing_for_steam();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("My matches").size(18.0).strong());
+            let n = self.library.entries.len();
+            ui.label(
+                RichText::new(match n {
+                    0 => "Library".to_string(),
+                    1 => "1 match".to_string(),
+                    n => format!("{n} matches"),
+                })
+                .size(18.0)
+                .strong(),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let check = egui::Button::new("Check for new matches")
-                    .fill(ACCENT.gamma_multiply(0.8))
-                    .min_size(egui::vec2(180.0, 30.0));
+                let check =
+                    theme::primary("Check for new matches").min_size(egui::vec2(200.0, 34.0));
                 let enabled = missing.is_empty() && !self.busy();
                 let resp = ui.add_enabled(enabled, check);
                 let resp = if missing.is_empty() {
@@ -470,9 +504,15 @@ impl MatchesView {
         ui.add_space(6.0);
 
         if self.library.entries.is_empty() {
-            ui.add_space(30.0);
+            ui.add_space(40.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No matches yet").size(18.0));
+                ui.label(
+                    RichText::new(icon::CLOUD_ARROW_DOWN)
+                        .size(48.0)
+                        .color(MUTED),
+                );
+                ui.add_space(6.0);
+                ui.label(RichText::new("No matches yet").size(20.0).strong());
                 ui.label(
                     RichText::new(
                         "Fill in the Steam details and press Check for new matches, or \
@@ -501,23 +541,36 @@ impl MatchesView {
     }
 }
 
-fn field(ui: &mut egui::Ui, label: &str, value: &mut String, secret: bool, hint: &str) {
-    let l = ui.label(RichText::new(label).strong());
+fn field(
+    ui: &mut egui::Ui,
+    step: (usize, bool),
+    label: &str,
+    value: &mut String,
+    secret: bool,
+    hint: &str,
+) {
+    let l = ui
+        .horizontal(|ui| {
+            theme::step_dot(ui, step.0, step.1);
+            ui.label(RichText::new(label).strong())
+        })
+        .inner;
     ui.add(
         egui::TextEdit::singleline(value)
             .password(secret)
+            .margin(egui::Margin::symmetric(8, 6))
             .desired_width(f32::INFINITY),
     )
     .labelled_by(l.id);
     ui.label(RichText::new(hint).small().color(MUTED));
-    ui.add_space(4.0);
+    ui.add_space(8.0);
 }
 
 /// A path with a Browse button. `folder` picks a folder, else a file.
 fn path_field(ui: &mut egui::Ui, label: &str, value: &mut String, folder: bool, hint: &str) {
     let l = ui.label(RichText::new(label).strong());
     ui.horizontal(|ui| {
-        let browse = ui.button("Browse…");
+        let browse = ui.button(icon::FOLDER_OPEN).on_hover_text("Browse…");
         ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY))
             .labelled_by(l.id);
         if browse.clicked() {
@@ -547,72 +600,68 @@ fn status_color(s: Status) -> egui::Color32 {
 /// One library row. Returns the demo path when Open was pressed.
 fn entry_card(ui: &mut egui::Ui, e: &Entry) -> Option<PathBuf> {
     let mut open = None;
-    egui::Frame::new()
-        .fill(CARD)
-        .corner_radius(8)
-        .inner_margin(10)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                match e.summary.as_ref().and_then(|s| s.best_score) {
-                    Some(score) => {
-                        theme::score_badge(ui, score, egui::vec2(48.0, 40.0), 19.0);
-                    }
-                    None => {
-                        ui.add_sized(
-                            [48.0, 40.0],
-                            egui::Label::new(RichText::new("·").size(19.0).color(MUTED)),
-                        );
-                    }
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            match e.summary.as_ref().and_then(|s| s.best_score) {
+                Some(score) => {
+                    theme::score_badge(ui, score, egui::vec2(48.0, 40.0), 19.0);
                 }
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(e.title()).strong());
-                        theme::chip(ui, e.status.label(), status_color(e.status));
-                        let src = match e.source {
-                            Source::Valve => "Steam",
-                            Source::Folder => "folder",
-                        };
-                        theme::chip(ui, src, MUTED);
-                    });
-                    if let Some(s) = &e.summary {
-                        let who = s.player.as_deref().unwrap_or("everyone");
-                        ui.label(
-                            RichText::new(format!(
-                                "{} moments for {who}: {} clutches, {} multikills, {} peeks{}",
-                                s.moments,
-                                s.clutches,
-                                s.multikills,
-                                s.peeks,
-                                s.best_title
-                                    .as_ref()
-                                    .map(|t| format!(". Best: {t}"))
-                                    .unwrap_or_default()
-                            ))
-                            .color(MUTED),
-                        );
-                    }
-                    if !e.note.is_empty() && e.status != Status::Analyzed {
-                        let color = if e.status == Status::Failed {
-                            RED
-                        } else {
-                            MUTED
-                        };
-                        ui.label(RichText::new(&e.note).small().color(color));
-                    }
+                None => {
+                    ui.add_sized(
+                        [48.0, 40.0],
+                        egui::Label::new(RichText::new("·").size(19.0).color(MUTED)),
+                    );
+                }
+            }
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(e.title()).strong());
+                    theme::chip(ui, e.status.label(), status_color(e.status));
+                    let src = match e.source {
+                        Source::Valve => format!("{} Steam", icon::GAME_CONTROLLER),
+                        Source::Folder => format!("{} folder", icon::FOLDER_SIMPLE),
+                    };
+                    theme::chip(ui, &src, MUTED);
                 });
-                if let Some(demo) = &e.demo {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add_enabled(demo.is_file(), egui::Button::new("Open"))
-                            .on_disabled_hover_text("The demo file is gone")
-                            .clicked()
-                        {
-                            open = Some(demo.clone());
-                        }
-                    });
+                if let Some(s) = &e.summary {
+                    let who = s.player.as_deref().unwrap_or("everyone");
+                    ui.label(
+                        RichText::new(format!(
+                            "{} moments for {who}: {} clutches, {} multikills, {} peeks{}",
+                            s.moments,
+                            s.clutches,
+                            s.multikills,
+                            s.peeks,
+                            s.best_title
+                                .as_ref()
+                                .map(|t| format!(". Best: {t}"))
+                                .unwrap_or_default()
+                        ))
+                        .color(MUTED),
+                    );
+                }
+                if !e.note.is_empty() && e.status != Status::Analyzed {
+                    let color = if e.status == Status::Failed {
+                        RED
+                    } else {
+                        MUTED
+                    };
+                    ui.label(RichText::new(&e.note).small().color(color));
                 }
             });
+            if let Some(demo) = &e.demo {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_enabled(demo.is_file(), theme::primary("Open"))
+                        .on_disabled_hover_text("The demo file is gone")
+                        .clicked()
+                    {
+                        open = Some(demo.clone());
+                    }
+                });
+            }
         });
+    });
     open
 }

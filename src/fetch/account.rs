@@ -66,8 +66,6 @@ pub struct Account {
     /// Share code of the newest match we know about. The fetcher moves it
     /// forward on its own.
     pub last_share_code: String,
-    /// Path to the boiler-writter program.
-    pub boiler_writter: String,
     /// Where downloaded demos go. Empty: `<app dir>/demos`.
     pub demos_dir: String,
     /// Folder to watch for downloaded demos. Empty: the Downloads folder.
@@ -82,7 +80,6 @@ impl fmt::Debug for Account {
             .field("steamid", &self.steamid)
             .field("auth_code", &hidden(&self.auth_code))
             .field("last_share_code", &self.last_share_code)
-            .field("boiler_writter", &self.boiler_writter)
             .field("demos_dir", &self.demos_dir)
             .field("watch_dir", &self.watch_dir)
             .finish()
@@ -126,7 +123,6 @@ impl Account {
             &mut self.steamid,
             &mut self.auth_code,
             &mut self.last_share_code,
-            &mut self.boiler_writter,
             &mut self.demos_dir,
             &mut self.watch_dir,
         ] {
@@ -160,9 +156,6 @@ impl Account {
         }
         if self.last_share_code.trim().is_empty() {
             out.push("share code of a recent match");
-        }
-        if self.boiler_writter.trim().is_empty() {
-            out.push("path to boiler-writter");
         }
         out
     }
@@ -221,7 +214,6 @@ mod tests {
             steamid: "76561198000000001".into(),
             auth_code: "ABCD-EFGHI-JKLM".into(),
             last_share_code: "CSGO-GADqf-jjyJ8-cSP2r-smZRo-TO2xK".into(),
-            boiler_writter: "/opt/boiler-writter".into(),
             ..Default::default()
         }
     }
@@ -251,7 +243,7 @@ mod tests {
     fn missing_file_is_empty_account() {
         let dir = tempfile::tempdir().unwrap();
         let a = Account::load(dir.path()).unwrap();
-        assert_eq!(a.missing_for_steam().len(), 5);
+        assert_eq!(a.missing_for_steam().len(), 4);
     }
 
     #[test]

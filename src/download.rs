@@ -1,14 +1,5 @@
-//! Getting demos onto the PC. First version: the pieces that can be tested
-//! offline. The flow we aim for (see docs/demo-sources.md):
-//!
-//! 1. Steam Web API `GetNextMatchSharingCode` gives new match share codes.
-//! 2. A share code decodes to `match_id / outcome_id / token`.
-//! 3. boiler-writter (needs Steam running on the PC) asks the Game
-//!    Coordinator for the match info, which holds the `.dem.bz2` link.
-//! 4. FACEIT has no open download API, so we watch the Downloads folder.
-//!
-//! Steps 1 and 3 are not wired up yet (TODO); this module gives the URL,
-//! the response handling and the boiler-writter arguments.
+//! Share codes and Steam Web API replies. The download flow that uses them
+//! is in [`crate::fetch`].
 
 use std::path::{Path, PathBuf};
 
@@ -88,10 +79,8 @@ pub fn encode_share_code(m: &MatchInfo) -> String {
     format!("CSGO-{}", parts.join("-"))
 }
 
-/// Arguments for boiler-writter to fetch one match:
-/// `boiler-writter <output file> <match id> <outcome id> <token>`.
-/// TODO: check the exact argument order against boiler-writter's README on the PC.
-pub fn boiler_writter_args(out_file: &Path, m: &MatchInfo) -> Vec<String> {
+/// Arguments for one match lookup: `<output file> <match id> <outcome id> <token>`.
+pub fn match_args(out_file: &Path, m: &MatchInfo) -> Vec<String> {
     vec![
         out_file.display().to_string(),
         m.match_id.to_string(),

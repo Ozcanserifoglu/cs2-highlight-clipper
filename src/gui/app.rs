@@ -14,8 +14,8 @@ use cs2_clipper::model::{PlayerInfo, Slot, Timeline};
 use cs2_clipper::parse;
 use cs2_clipper::plan::{ClipPlan, RecordingPlan, build_plan};
 
-use crate::matches::MatchesView;
-use crate::theme::{self, ACCENT, CARD, GREEN, LINE, MUTED, RED};
+use super::matches::MatchesView;
+use super::theme::{self, ACCENT, CARD, GREEN, LINE, MUTED, RED, icon};
 
 /// Which screen shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,6 +49,7 @@ struct Loading {
 #[derive(Default)]
 pub struct ClipperApp {
     pub view: View,
+    pub updater: super::updater::Updater,
     pub matches: MatchesView,
     /// Pick this player (SteamID64 or name) when the next demo opens.
     pub preferred_player: Option<String>,
@@ -254,6 +255,7 @@ impl ClipperApp {
     /// Draw the whole window.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.poll_loading();
+        self.updater.poll();
         let ctx = ui.ctx().clone();
         self.matches.tick(&ctx, &self.settings);
 
@@ -268,11 +270,26 @@ impl ClipperApp {
             self.open(path, &ctx);
         }
 
+        egui::Panel::left("nav")
+            .exact_size(212.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::NAV)
+                    .inner_margin(egui::Margin::symmetric(12, 16)),
+            )
+            .show(ui, |ui| self.sidebar(ui));
+
         egui::Panel::top("top")
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(14, 10)),
+                    .inner_margin(egui::Margin {
+                        left: 20,
+                        right: 20,
+                        top: 16,
+                        bottom: 12,
+                    }),
             )
             .show(ui, |ui| self.top_bar(ui));
 
@@ -280,7 +297,7 @@ impl ClipperApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(14, 5)),
+                    .inner_margin(egui::Margin::symmetric(20, 6)),
             )
             .show(ui, |ui| self.status_bar(ui));
 
@@ -297,11 +314,11 @@ impl ClipperApp {
         if self.demo.is_some() {
             egui::Panel::left("filters")
                 .default_size(250.0)
-                .min_size(200.0)
+                .min_size(210.0)
                 .frame(
                     egui::Frame::new()
                         .fill(theme::PANEL)
-                        .inner_margin(egui::Margin::same(12)),
+                        .inner_margin(egui::Margin::same(16)),
                 )
                 .show(ui, |ui| self.filters(ui));
             egui::Panel::right("detail")
@@ -310,7 +327,7 @@ impl ClipperApp {
                 .frame(
                     egui::Frame::new()
                         .fill(theme::PANEL)
-                        .inner_margin(egui::Margin::same(14)),
+                        .inner_margin(egui::Margin::same(18)),
                 )
                 .show(ui, |ui| self.detail(ui));
         }
@@ -319,7 +336,7 @@ impl ClipperApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin::same(12)),
+                    .inner_margin(egui::Margin::same(16)),
             )
             .show(ui, |ui| {
                 if self.demo.is_some() {
@@ -339,68 +356,178 @@ impl ClipperApp {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Drop the demo to open it",
+                format!("{}  Drop the demo to open it", icon::FILM_STRIP),
                 egui::FontId::proportional(24.0),
                 ACCENT,
             );
         }
     }
 
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("cs2clip").size(18.0).strong().color(ACCENT));
-            ui.add_space(8.0);
-            for (view, label) in [
-                (View::Highlights, "Highlights"),
-                (View::Matches, "My matches"),
-            ] {
-                if ui.selectable_label(self.view == view, label).clicked() {
-                    self.view = view;
-                }
+            ui.add_space(6.0);
+            ui.label(RichText::new(icon::CROSSHAIR).size(22.0).color(ACCENT));
+            ui.label(RichText::new("cs2clip").size(19.0).strong());
+        });
+        ui.add_space(22.0);
+        for (view, glyph, label) in [
+            (View::Highlights, icon::FILM_STRIP, "Highlights"),
+            (View::Matches, icon::CLOUD_ARROW_DOWN, "My matches"),
+        ] {
+            if theme::nav_item(ui, glyph, label, self.view == view).clicked() {
+                self.view = view;
             }
-            if self.matches.busy() || self.matches.watching {
-                ui.label(
-                    RichText::new(if self.matches.busy() {
-                        "working…"
-                    } else {
-                        "watching folder"
-                    })
+        }
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            ui.label(
+                RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
                     .small()
                     .color(MUTED),
-                );
-            }
-            ui.add_space(8.0);
-            if ui.button("Open demo…").clicked() {
-                let ctx = ui.ctx().clone();
-                self.pick_demo(&ctx);
-            }
-            if let Some(l) = &self.loading {
-                ui.spinner();
-                ui.label(RichText::new(format!("Reading {}", file_name(&l.path))).color(MUTED));
-            } else if let Some(d) = &self.demo {
-                ui.add_space(6.0);
-                ui.label(RichText::new(file_name(&d.path)).strong());
-                ui.label(
-                    RichText::new(format!(
-                        "{}  ·  {} rounds  ·  {} kills  ·  {:.0} tick",
-                        d.tl.map,
-                        d.tl.rounds.len(),
-                        d.tl.kills.len(),
-                        d.tl.tick_rate
-                    ))
-                    .color(MUTED),
-                );
+            );
+            if self.matches.busy() || self.matches.watching {
+                ui.horizontal(|ui| {
+                    if self.matches.busy() {
+                        ui.spinner();
+                        ui.label(RichText::new("Working").small().color(MUTED));
+                    } else {
+                        ui.label(RichText::new(icon::EYE).color(GREEN));
+                        ui.label(RichText::new("Watching folder").small().color(MUTED));
+                    }
+                });
             }
         });
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        self.update_banner(ui);
+        ui.horizontal(|ui| match self.view {
+            View::Matches => {
+                theme::header(
+                    ui,
+                    "My matches",
+                    "Your Valve matches from Steam and demos from the watched folder",
+                );
+            }
+            View::Highlights => {
+                if let Some(l) = &self.loading {
+                    ui.spinner();
+                    theme::header(ui, &format!("Reading {}", file_name(&l.path)), "");
+                } else if let Some(d) = &self.demo {
+                    theme::header(
+                        ui,
+                        &file_name(&d.path),
+                        &format!(
+                            "{}  ·  {} rounds  ·  {} kills  ·  {:.0} tick",
+                            d.tl.map,
+                            d.tl.rounds.len(),
+                            d.tl.kills.len(),
+                            d.tl.tick_rate
+                        ),
+                    );
+                } else {
+                    theme::header(ui, "Highlights", "Open a demo to rank its best moments");
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .button(format!("{}  Open demo…", icon::FOLDER_OPEN))
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.pick_demo(&ctx);
+                    }
+                });
+            }
+        });
+    }
+
+    fn update_banner(&mut self, ui: &mut egui::Ui) {
+        use super::updater::Banner;
+        let Some(banner) = self.updater.banner() else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        let mut install = false;
+        let mut restart = false;
+        let mut close = false;
+        egui::Frame::new()
+            .fill(ACCENT.gamma_multiply(0.12))
+            .stroke(egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.4)))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::SPARKLE).color(ACCENT));
+                    match banner {
+                        Banner::Available(r) => {
+                            ui.label(
+                                RichText::new(format!("Version {} is out", r.version)).strong(),
+                            );
+                            ui.hyperlink_to("What's new", &r.page);
+                        }
+                        Banner::Installing => {
+                            ui.spinner();
+                            ui.label("Downloading the update…");
+                        }
+                        Banner::Installed => {
+                            ui.label(RichText::new("Update installed").strong());
+                            ui.label(
+                                RichText::new("It starts the next time you open the app.")
+                                    .color(MUTED),
+                            );
+                        }
+                        Banner::Failed(e) => {
+                            ui.label(RichText::new(format!("Update failed: {e}")).color(RED));
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button(icon::X).on_hover_text("Hide").clicked() {
+                            close = true;
+                        }
+                        match banner {
+                            Banner::Available(_)
+                                if cs2_clipper::update::can_install()
+                                    && ui.add(theme::primary("Update")).clicked() =>
+                            {
+                                install = true;
+                            }
+                            Banner::Installed
+                                if ui.add(theme::primary("Restart now")).clicked() =>
+                            {
+                                restart = true;
+                            }
+                            _ => {}
+                        }
+                    });
+                });
+            });
+        ui.add_space(10.0);
+        if install {
+            self.updater.install(&ctx);
+        }
+        if restart {
+            self.updater.restart(&ctx);
+        }
+        if close {
+            self.updater.dismissed = true;
+        }
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| match &self.status {
             Some((text, true)) => {
-                ui.label(RichText::new(text).small().color(RED));
+                ui.label(
+                    RichText::new(format!("{}  {text}", icon::WARNING_CIRCLE))
+                        .small()
+                        .color(RED),
+                );
             }
             Some((text, false)) => {
-                ui.label(RichText::new(text).small().color(GREEN));
+                ui.label(
+                    RichText::new(format!("{}  {text}", icon::CHECK_CIRCLE))
+                        .small()
+                        .color(GREEN),
+                );
             }
             None => {
                 let settings = match &self.settings_path {
@@ -414,7 +541,9 @@ impl ClipperApp {
 
     fn empty_state(&mut self, ui: &mut egui::Ui) {
         ui.with_layout(Layout::top_down(Align::Center), |ui| {
-            ui.add_space((ui.available_height() * 0.3).max(20.0));
+            ui.add_space((ui.available_height() * 0.22).max(20.0));
+            ui.label(RichText::new(icon::FILM_STRIP).size(56.0).color(ACCENT));
+            ui.add_space(8.0);
             ui.label(RichText::new("Open a CS2 demo").size(26.0).strong());
             ui.add_space(4.0);
             ui.label(
@@ -423,22 +552,21 @@ impl ClipperApp {
                 )
                 .color(MUTED),
             );
-            ui.add_space(14.0);
-            let open = egui::Button::new(RichText::new("Choose a demo file").size(16.0))
-                .fill(ACCENT.gamma_multiply(0.85))
-                .min_size(egui::vec2(220.0, 40.0));
+            ui.add_space(18.0);
+            let open = theme::primary(RichText::new("Choose a demo file").size(15.0))
+                .min_size(egui::vec2(240.0, 40.0));
             if ui.add(open).clicked() {
                 let ctx = ui.ctx().clone();
                 self.pick_demo(&ctx);
             }
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             if ui
-                .add(egui::Button::new("Get my matches from Steam").min_size(egui::vec2(220.0, 32.0)))
+                .add(egui::Button::new("Get my matches from Steam").min_size(egui::vec2(240.0, 36.0)))
                 .clicked()
             {
                 self.view = View::Matches;
             }
-            ui.add_space(24.0);
+            ui.add_space(28.0);
             ui.label(
                 RichText::new(
                     "The app finds clutches, multikills and peeks, scores each one \
