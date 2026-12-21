@@ -1,8 +1,6 @@
 CS Clipper, <https://csclipper.com>.
 
-New in 0.5.0: the app looks like csclipper.com, with the same colours, logo and heading font. The first start offers to install it with a desktop shortcut and a Start menu entry.
-
-New in 0.4.1: a new logo. The program icon and the app's sidebar show it, as does csclipper.com. The app also takes on the site's colours, and on first start it offers to install itself with desktop and Start menu shortcuts.
+New in 0.5.0: CS Clipper has a new logo, on the program icon, in the app and on csclipper.com. The app looks like the site too, with the same colours and heading font. The first start offers to install it with a desktop shortcut and a Start menu entry.
 
 New in 0.4.0: setting up is shorter. Sign in through Steam to fill in your SteamID, paste your match history code, and the app finds your latest match by itself. The Steam Web API key field goes away once the CS Clipper Steam server is live. Switch on "Make clips by itself while I'm away" and new matches turn into clips while you are away from the PC.
 
