@@ -68,7 +68,7 @@ export const steps = [
   },
   {
     title: "Press Record",
-    text: "CS2 plays the demo and OBS records each view. The app jumps to the right tick and switches players for you.",
+    text: "The app opens the demo in CS2, jumps to each moment, switches to the right player and records the screen while it plays.",
   },
   {
     title: "Post it",
@@ -155,10 +155,13 @@ export const faq = [
     a: (
       <>
         <p>
-          OBS 28 or newer with its WebSocket server on, the CS2 launch option <code>-netconport 2121</code>, and ffmpeg. The
-          app tests the OBS connection for you before the first recording.
+          Only CS2 with the launch option <code>-netconport 2121</code>, running in fullscreen windowed or windowed mode on your
+          main monitor. CS2 has to stay on screen while the app records, though you do not have to watch.
         </p>
-        <p>Without OBS, the app tells you when to start and stop your own recorder, and makes the videos from your files afterwards.</p>
+        <p>
+          There is nothing else to install. The first time you record, the app downloads ffmpeg (about 200 MB), checks it
+          against its published checksum and keeps it in the app folder. Recordings have no sound yet.
+        </p>
       </>
     ),
   },
@@ -196,8 +199,8 @@ export const faq = [
     a: (
       <>
         <p>
-          It is a young project. Reading demos and ranking moments is tested against a second, independent demo parser. Two
-          parts have so far been tested only against recorded or fake replies: the Steam download and the OBS control. If
+          It is a young project. Reading demos and ranking moments is tested against a second, independent demo parser. The
+          Steam download has so far been tested only against recorded replies. If
           something goes wrong on your PC, <a href={`${REPO_URL}/issues`}>open an issue</a> with what you saw.
         </p>
         <p>The app updates itself from the releases page, so fixes reach you without a new download.</p>

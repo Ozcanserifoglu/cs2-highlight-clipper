@@ -1,4 +1,3 @@
-import AppShot from "./components/AppShot.jsx";
 import { Cta, Footer } from "./components/Closing.jsx";
 import Compare from "./components/Compare.jsx";
 import Faq from "./components/Faq.jsx";
@@ -20,7 +19,6 @@ export default function App() {
         <Strip />
         <Features />
         <HowItWorks />
-        <AppShot />
         <Compare />
         <Privacy />
         <Faq />

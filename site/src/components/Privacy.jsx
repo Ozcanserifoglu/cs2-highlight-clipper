@@ -20,7 +20,7 @@ export default function Privacy() {
             <h3>What it connects to</h3>
             <p>
               Steam's Web API and Valve's demo servers, to find and download your matches. GitHub, once at start, to see if
-              there is a newer version. Your own OBS, on your own PC, when you record. That is the whole list, and the{" "}
+              there is a newer version, and once more to download ffmpeg before your first recording. That is the whole list, and the{" "}
               <a href={REPO_URL}>source code</a> is public if you want to check.
             </p>
             <p>

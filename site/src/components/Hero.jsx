@@ -1,4 +1,3 @@
-import HeroArt from "./HeroArt.jsx";
 import { REPO_URL } from "../data.jsx";
 
 function WindowsMark() {
@@ -25,13 +24,13 @@ export default function Hero({ release }) {
   return (
     <section className="band hero">
       <div className="wrap">
-        <div>
+        <div className="hero-text">
           <h1>Your best CS2 rounds, found in the demo and cut into clips</h1>
           <p className="lead">
             cs2clip reads your match demos and ranks every clutch, multikill and clean peek by how well you played it. Then
-            it records each one from your eyes and from the player you killed, and hands you finished videos.
+            it records each one from your eyes and from the player you killed, and hands you finished videos. It all runs on
+            your own PC, with nothing uploaded and no limit on clips.
           </p>
-          <p className="lead">It runs on your own PC. Nothing gets uploaded and there is no limit on clips.</p>
           <div className="actions">
             <DownloadButton release={release} icon />
             <a className="btn ghost" href={REPO_URL}>
@@ -40,8 +39,21 @@ export default function Hero({ release }) {
           </div>
           <p className="meta">{meta}</p>
         </div>
-        <div className="hero-art">
-          <HeroArt />
+        <div className="hero-shot">
+          <div className="window">
+            <div className="window-bar" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+              <span>cs2clip</span>
+            </div>
+            <img
+              src="./screenshot.png"
+              width="1360"
+              height="860"
+              alt="cs2clip with a Mirage demo open: players on the left, 24 ranked moments in the middle, and the score breakdown of the best one on the right"
+            />
+          </div>
         </div>
       </div>
     </section>
