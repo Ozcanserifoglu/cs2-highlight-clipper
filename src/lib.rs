@@ -4,6 +4,7 @@
 pub mod best;
 pub mod capture;
 pub mod config;
+pub mod cs2;
 pub mod detect;
 pub mod download;
 pub mod fetch;

@@ -109,7 +109,8 @@ enum Cmd {
     /// the app records the screen, then ffmpeg makes the finished videos.
     Record {
         plan: PathBuf,
-        /// CS2 network console address (start CS2 with -netconport 2121).
+        /// CS2 network console address. When nothing answers there, the app
+        /// opens CS2 itself with -insecure -netconport and closes it after.
         #[arg(long, default_value = "127.0.0.1:2121")]
         netcon: String,
         /// Print the console commands instead of sending them.
@@ -337,11 +338,6 @@ pub fn run() -> Result<ExitCode> {
                 real_time: !dry_run,
                 out_dir: Some(out.clone()),
             };
-            let mut con: Box<dyn record::Console> = if dry_run {
-                Box::new(record::DryRun)
-            } else {
-                Box::new(record::Netcon::connect(&netcon)?)
-            };
             let capture = !manual && !dry_run;
             let tools = if capture {
                 let home = cli.home.clone().unwrap_or_else(app_dir);
@@ -364,16 +360,35 @@ pub fn run() -> Result<ExitCode> {
                 )),
                 None => Box::new(record::Manual),
             };
-            let mut clips = Vec::new();
-            for p in &plans {
-                clips.extend(record::run(
-                    p,
-                    con.as_mut(),
-                    recorder.as_mut(),
-                    &opts,
+            let mut session = if dry_run {
+                None
+            } else {
+                Some(cs2_clipper::cs2::connect_or_launch(
+                    &netcon,
+                    Duration::from_secs(180),
                     &mut |l| println!("{l}"),
-                )?);
+                )?)
+            };
+            let mut dry = record::DryRun;
+            let con: &mut dyn record::Console = match session.as_mut() {
+                Some(s) => &mut s.con,
+                None => &mut dry,
+            };
+            let mut clips = Vec::new();
+            let mut result = Ok(());
+            for p in &plans {
+                match record::run(p, con, recorder.as_mut(), &opts, &mut |l| println!("{l}")) {
+                    Ok(c) => clips.extend(c),
+                    Err(e) => {
+                        result = Err(e);
+                        break;
+                    }
+                }
             }
+            if let Some(s) = session {
+                s.close(&mut |l| println!("{l}"));
+            }
+            result?;
             if dry_run {
                 return Ok(ExitCode::SUCCESS);
             }

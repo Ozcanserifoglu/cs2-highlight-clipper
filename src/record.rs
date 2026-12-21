@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 
 use crate::capture::FfmpegRecorder;
 use crate::config::Settings;
+use crate::cs2::connect_or_launch;
 use crate::fetch::net::UreqHttp;
 use crate::finish::{FinishSettings, Recorded, RecordedClip, RecordedPov, finish_all};
 use crate::plan::RecordingPlan;
@@ -39,12 +40,8 @@ pub struct Netcon {
 
 impl Netcon {
     pub fn connect(addr: &str) -> Result<Netcon> {
-        let stream = TcpStream::connect(addr).map_err(|_| {
-            anyhow::anyhow!(
-                "CS2 is not answering at {addr}. In Steam, open Counter-Strike 2 > \
-                 Properties and add -netconport 2121 to the launch options, then start CS2."
-            )
-        })?;
+        let stream = TcpStream::connect(addr)
+            .map_err(|_| anyhow::anyhow!("CS2 is not answering at {addr}"))?;
         Ok(Netcon { stream })
     }
 }
@@ -185,7 +182,6 @@ pub fn record_and_finish(
     app_dir: &Path,
     log: &mut dyn FnMut(&str),
 ) -> Result<Vec<PathBuf>> {
-    let mut con = Netcon::connect(cs2_console)?;
     let tools = find_or_fetch(
         app_dir,
         &settings.finish.ffmpeg,
@@ -206,11 +202,21 @@ pub fn record_and_finish(
         out.to_path_buf(),
         true,
     );
+    let mut cs2 = connect_or_launch(cs2_console, Duration::from_secs(180), log)?;
     log("Loading the demo in CS2");
     let mut clips = Vec::new();
+    let mut result = Ok(());
     for p in plans {
-        clips.extend(run(p, &mut con, &mut rec, &opts, log)?);
+        match run(p, &mut cs2.con, &mut rec, &opts, log) {
+            Ok(c) => clips.extend(c),
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
+        }
     }
+    cs2.close(log);
+    result?;
     Recorded { clips, montage }.save(out)?;
     let finish = FinishSettings {
         ffmpeg: tools.ffmpeg.to_string_lossy().into_owned(),

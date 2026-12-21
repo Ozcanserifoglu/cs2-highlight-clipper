@@ -1,6 +1,6 @@
 CS Clipper, <https://csclipper.com>.
 
-New in 0.3.1: recording needs no other program. The app opens the demo in CS2, records the screen itself and gets ffmpeg on the first recording. Add `-netconport 2121` to the CS2 launch options and run CS2 in fullscreen windowed mode. Errors from recording now show only where you record, not on My matches.
+New in 0.3.1: recording needs no other program. When you press Record, the app opens its own CS2 in insecure mode (VAC off for that session only), records the screen while each moment plays, and closes CS2 when the clips are done. It gets ffmpeg by itself on the first recording. You add nothing to your Steam launch options; start CS2 the normal way to play. Errors from recording now show only where you record, not on My matches.
 
 New in 0.3.0: tick moments and press Record to get the full clip, a side by side view and a 9:16 vertical cut with a caption. The Your best card on My matches ranks your moments across all your matches and records them as one montage.
 

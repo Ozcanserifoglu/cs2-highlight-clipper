@@ -227,7 +227,7 @@ impl MatchesView {
         self.start_rec(ctx, false, move |home, log| {
             find_or_fetch(home, &ffmpeg, need, &UreqHttp::default(), log)
                 .map(|_| {
-                    "Ready to record. Start CS2 with -netconport 2121 before you press Record"
+                    "Ready to record. Close CS2 before you press Record; the app opens it"
                         .to_string()
                 })
                 .map_err(|e| format!("{e:#}"))
@@ -602,9 +602,9 @@ impl MatchesView {
         ui.label(
             RichText::new(
                 "A demo is match data, not video, so the app opens it in CS2 and records \
-                 the screen while each moment plays. Add -netconport 2121 to the CS2 launch \
-                 options in Steam and run CS2 in fullscreen windowed mode. The app gets \
-                 ffmpeg by itself the first time.",
+                 the screen while each moment plays. CS2 opens by itself in insecure mode \
+                 (VAC off, no matchmaking) and closes when the clips are done; start CS2 \
+                 normally to play. The app gets ffmpeg by itself the first time.",
             )
             .small()
             .color(MUTED),
@@ -615,7 +615,7 @@ impl MatchesView {
             "CS2 console",
             &mut self.account.cs2_console,
             false,
-            "Empty: 127.0.0.1:2121",
+            "Port the app opens CS2 with. Empty: 127.0.0.1:2121",
         );
         let clips_hint = format!("Empty: {}", self.account.clips_dir(&self.home).display());
         path_field(
