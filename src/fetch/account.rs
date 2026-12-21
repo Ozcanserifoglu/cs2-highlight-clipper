@@ -85,6 +85,8 @@ pub struct Account {
     pub cs2_console: String,
     /// Where recordings and finished videos go. Empty: `<app dir>/clips`.
     pub clips_dir: String,
+    /// Make clips of new matches on its own while the player is away.
+    pub auto_clips: bool,
 }
 
 impl fmt::Debug for Account {
@@ -99,6 +101,7 @@ impl fmt::Debug for Account {
             .field("watch_dir", &self.watch_dir)
             .field("cs2_console", &self.cs2_console)
             .field("clips_dir", &self.clips_dir)
+            .field("auto_clips", &self.auto_clips)
             .finish()
     }
 }

@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::auto::AutoSettings;
 use crate::capture::CaptureSettings;
 use crate::finish::FinishSettings;
 use crate::plan::RecordTemplates;
@@ -20,6 +21,7 @@ pub struct Settings {
     pub record: RecordTemplates,
     pub finish: FinishSettings,
     pub capture: CaptureSettings,
+    pub auto: AutoSettings,
 }
 
 impl Settings {
@@ -35,6 +37,8 @@ impl Settings {
         out.push_str(&toml::to_string_pretty(&self.record).expect("templates serialize"));
         out.push_str("\n[finish]\n");
         out.push_str(&toml::to_string_pretty(&self.finish).expect("finish settings serialize"));
+        out.push_str("\n[auto]\n");
+        out.push_str(&toml::to_string_pretty(&self.auto).expect("auto settings serialize"));
         out.push_str("\n[capture]\n");
         out.push_str(&toml::to_string_pretty(&self.capture).expect("capture settings serialize"));
         out

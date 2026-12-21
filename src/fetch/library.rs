@@ -102,6 +102,10 @@ pub struct Entry {
     pub note: String,
     #[serde(default)]
     pub summary: Option<Summary>,
+    /// Unix time the app made this match's clips on its own, so it does
+    /// not make them twice.
+    #[serde(default)]
+    pub rendered_at: Option<u64>,
 }
 
 impl Entry {
@@ -118,6 +122,7 @@ impl Entry {
             demo: None,
             note: String::new(),
             summary: None,
+            rendered_at: None,
         }
     }
 

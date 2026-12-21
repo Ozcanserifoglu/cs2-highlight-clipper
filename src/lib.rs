@@ -1,6 +1,7 @@
 //! cs2-clipper: find clutches, multikills and good peeks in CS2 demos and
 //! plan clips from the killer's view, plus the victim's for good shots.
 
+pub mod auto;
 pub mod best;
 pub mod capture;
 pub mod config;
