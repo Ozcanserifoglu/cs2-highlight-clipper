@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::detect::{Moment, PovRole};
+use crate::detect::{HighlightKind, Moment, PovRole};
 use crate::model::Timeline;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,9 +65,12 @@ pub struct ClipPlan {
     pub score: f32,
     pub round: Option<u32>,
     pub attacker: String,
+    /// What makes the moment a highlight, strongest first.
+    #[serde(default)]
+    pub kinds: Vec<HighlightKind>,
     pub summary: String,
     pub povs: Vec<PovRecording>,
-    /// Killer and victim side by side.
+    /// Killer and first victim side by side (only when a victim POV is planned).
     pub ffmpeg_side_by_side: Option<String>,
     /// Killer POV, then each victim POV, one after another.
     pub ffmpeg_sequence: String,
@@ -111,24 +114,17 @@ fn clip_plan(tl: &Timeline, m: &Moment, t: &RecordTemplates) -> ClipPlan {
         m.rank,
         m.round.unwrap_or(0),
         safe_name(&m.attacker_name),
-        m.kills[0].tick
+        m.kills.first().map(|k| k.tick).unwrap_or(m.start_tick)
     );
     let settle = tl.ticks(t.settle_s);
     let povs: Vec<PovRecording> = m
         .povs
         .iter()
         .map(|p| {
-            // A victim's eyes are only worth recording until shortly after they die.
-            let end_tick = match p.role {
-                PovRole::Killer => m.end_tick,
-                PovRole::Victim => m
-                    .kills
-                    .iter()
-                    .find(|k| k.victim == p.slot)
-                    .map(|k| (k.tick + tl.ticks(1.0)).min(m.end_tick))
-                    .unwrap_or(m.end_tick),
-            };
-            let goto_tick = m.start_tick.saturating_sub(settle);
+            // The detector already cut each POV to its own part of the moment:
+            // a victim's eyes only cover their fight.
+            let (start_tick, end_tick) = (p.start_tick, p.end_tick);
+            let goto_tick = start_tick.saturating_sub(settle);
             let vars = |line: &String| {
                 line.replace("{tick}", &goto_tick.to_string())
                     .replace("{name}", &p.name.replace('"', ""))
@@ -150,7 +146,7 @@ fn clip_plan(tl: &Timeline, m: &Moment, t: &RecordTemplates) -> ClipPlan {
                 name: p.name.clone(),
                 steamid: p.steamid,
                 goto_tick,
-                start_tick: m.start_tick,
+                start_tick,
                 end_tick,
                 seconds: tl.seconds((end_tick - goto_tick) as f32),
                 console,
@@ -171,13 +167,19 @@ fn clip_plan(tl: &Timeline, m: &Moment, t: &RecordTemplates) -> ClipPlan {
         povs.len()
     );
 
-    let k = &m.kills[0];
+    let mut weapons: Vec<&str> = Vec::new();
+    for k in &m.kills {
+        if !weapons.contains(&k.weapon.as_str()) {
+            weapons.push(&k.weapon);
+        }
+    }
     let summary = format!(
-        "{} {}k with {} ({})",
+        "{}: {}, {} kill{} with {}",
         m.attacker_name,
+        m.title,
         m.kills.len(),
-        k.weapon,
-        k.tags.join(", ")
+        if m.kills.len() == 1 { "" } else { "s" },
+        weapons.join("/")
     );
 
     ClipPlan {
@@ -186,6 +188,7 @@ fn clip_plan(tl: &Timeline, m: &Moment, t: &RecordTemplates) -> ClipPlan {
         score: m.score,
         round: m.round,
         attacker: m.attacker_name.clone(),
+        kinds: m.kinds.clone(),
         summary,
         povs,
         ffmpeg_side_by_side,

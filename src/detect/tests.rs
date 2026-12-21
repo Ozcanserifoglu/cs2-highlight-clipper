@@ -1,7 +1,7 @@
 //! Detector tests on hand-made timelines (no demo file needed).
 
 use super::*;
-use crate::model::{PlayerInfo, Round, Shot};
+use crate::model::{PlayerInfo, RosterEntry, Round, Shot, Team};
 
 const RATE: f32 = 64.0;
 
@@ -35,7 +35,7 @@ impl Fixture {
         tl.rounds.push(Round {
             number: 1,
             live_tick: 0,
-            end_tick: None,
+            ..Default::default()
         });
         Fixture { tl }
     }
@@ -267,10 +267,20 @@ fn quick_kills_merge_into_one_moment() {
     f.shot(0, k1 + 28, "ak47");
     f.shot(0, k1 + 30, "ak47");
     f.kill(0, 2, k1 + 30, "ak47", false);
-    let m = find_moments(&f.tl, &Config::default(), None);
+    let cfg = Config {
+        victim_pov_min_score: 80.0,
+        ..Config::default()
+    };
+    let m = find_moments(&f.tl, &cfg, None);
     assert_eq!(m.len(), 1);
     assert_eq!(m[0].kills.len(), 2);
-    assert_eq!(m[0].povs.len(), 3);
+    assert!(m[0].has_kind(HighlightKind::MultiKill));
+    assert!(m[0].has_kind(HighlightKind::Peek));
+    assert_eq!(m[0].title, "2K · peek");
+    // The one-tap gets a victim POV, the spray does not.
+    assert!(!m[0].kills[1].good_shot);
+    assert_eq!(m[0].povs.len(), 2);
+    assert_eq!(m[0].povs[1].slot, 1);
     let single = m[0].kills.iter().map(|k| k.score).fold(0.0f32, f32::max);
     assert!(m[0].score > single);
 }
@@ -404,4 +414,146 @@ fn exposure_takes_the_earlier_spotted_direction() {
     let a = &find_moments(&f.tl, &Config::default(), None)[0].kills[0];
     assert_eq!(a.reaction_ms, Some(172.0));
     assert!(a.reaction_trusted);
+}
+
+/// Slots 0 and 1 play T, 2 and 3 CT. Slot 2 kills slot 1 at tick 500, so
+/// slot 0 is left alone against two. Returns the fixture.
+fn one_v_two() -> Fixture {
+    let mut f = Fixture::new(4);
+    f.tl.rounds[0].roster = vec![
+        RosterEntry {
+            slot: 0,
+            team: Team::T,
+        },
+        RosterEntry {
+            slot: 1,
+            team: Team::T,
+        },
+        RosterEntry {
+            slot: 2,
+            team: Team::Ct,
+        },
+        RosterEntry {
+            slot: 3,
+            team: Team::Ct,
+        },
+    ];
+    f.tl.rounds[0].end_tick = Some(3000);
+    f.shot(2, 500, "m4a1");
+    f.kill(2, 1, 500, "m4a1", false);
+    f
+}
+
+#[test]
+fn won_clutch_takes_in_the_kills() {
+    let mut f = one_v_two();
+    // clean_peek has slot 0 one-tap slot 1; point the kill at slot 2, an enemy.
+    let k1 = clean_peek(&mut f, 0.0, 8);
+    f.tl.kills.last_mut().unwrap().victim = 2;
+    // Slot 0 stays alive to the end of the round.
+    f.hold_last(0, 3000);
+    f.shot(0, k1 + 400, "ak47");
+    f.kill(0, 3, k1 + 400, "ak47", false);
+    f.tl.rounds[0].winner = Some(Team::T);
+
+    let m = find_moments(&f.tl, &Config::default(), None);
+    let clutches: Vec<_> = m
+        .iter()
+        .filter(|m| m.has_kind(HighlightKind::Clutch))
+        .collect();
+    assert_eq!(clutches.len(), 1, "{m:#?}");
+    let c = clutches[0];
+    let info = c.clutch.as_ref().unwrap();
+    assert_eq!(
+        (info.player, info.opponents, info.won, info.kills),
+        (0, 2, true, 2)
+    );
+    assert_eq!(info.start_tick, 500);
+    assert_eq!(c.title, "1v2 clutch · peek");
+    // Both of slot 0's kills live in the clutch, not in a moment of their own.
+    assert_eq!(c.kills.len(), 2);
+    assert!(m.iter().filter(|x| x.attacker == 0).count() == 1);
+    assert!(c.start_tick <= 500 && c.end_tick >= 3000);
+    // The one-tap's victim gets a POV that covers only their fight.
+    let v = c.povs.iter().find(|p| p.role == PovRole::Victim).unwrap();
+    assert_eq!(v.slot, 2);
+    assert!(v.start_tick > c.start_tick && v.end_tick < c.end_tick);
+}
+
+#[test]
+fn lost_clutch_needs_two_kills() {
+    let mut f = one_v_two();
+    f.shot(0, 900, "ak47");
+    f.kill(0, 2, 900, "ak47", false);
+    f.shot(3, 950, "m4a1");
+    f.kill(3, 0, 950, "m4a1", false);
+    f.tl.rounds[0].winner = Some(Team::Ct);
+    // Slot 0's 1v2 with one kill is not listed. Slot 3, left alone after
+    // slot 0's kill, won a 1v1 with one kill, which is.
+    let cfg = Config::default();
+    let m = find_moments(&f.tl, &cfg, None);
+    let clutchers: Vec<Slot> = m
+        .iter()
+        .filter_map(|m| m.clutch.as_ref().map(|c| c.player))
+        .collect();
+    assert_eq!(clutchers, vec![3]);
+    let cfg = Config {
+        clutch_lost_min_kills: 1,
+        ..Config::default()
+    };
+    let m = find_moments(&f.tl, &cfg, None);
+    let c = m.iter().find(|m| m.attacker == 0).unwrap();
+    assert_eq!(c.title, "1v2 clutch (lost)");
+    assert_eq!(c.clutch.as_ref().unwrap().end_tick, 950);
+}
+
+#[test]
+fn bigger_clutch_scores_higher() {
+    let cfg = Config::default();
+    assert!(cfg.clutch_base(1) < cfg.clutch_base(3));
+    assert_eq!(cfg.clutch_base(9), *cfg.clutch_scores.last().unwrap());
+}
+
+#[test]
+fn team_kills_do_not_count() {
+    let mut f = one_v_two();
+    f.shot(0, 900, "ak47");
+    f.kill(0, 1, 900, "ak47", true);
+    let cfg = Config {
+        include_non_peeks: true,
+        ..Config::default()
+    };
+    assert!(
+        find_moments(&f.tl, &cfg, Some(0)).is_empty(),
+        "team kill listed"
+    );
+}
+
+#[test]
+fn knife_kill_counts_towards_a_multi_kill() {
+    let mut f = Fixture::new(3);
+    let k1 = clean_peek(&mut f, 0.0, 8);
+    f.kill(0, 2, k1 + 64, "knife", false);
+    let m = find_moments(&f.tl, &Config::default(), None);
+    assert_eq!(m.len(), 1);
+    assert_eq!(m[0].kills.len(), 2);
+    assert!(m[0].has_kind(HighlightKind::MultiKill));
+    assert!(m[0].kills[1].tags.contains(&"knife".to_string()));
+}
+
+#[test]
+fn kinds_parse() {
+    assert_eq!(
+        HighlightKind::parse("multi-kill"),
+        Some(HighlightKind::MultiKill)
+    );
+    assert_eq!(
+        HighlightKind::parse("Clutches"),
+        Some(HighlightKind::Clutch)
+    );
+    assert_eq!(
+        HighlightKind::parse("multi_kill"),
+        Some(HighlightKind::MultiKill)
+    );
+    assert_eq!(HighlightKind::parse("nope"), None);
 }

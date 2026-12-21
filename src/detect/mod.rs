@@ -11,9 +11,16 @@
 //!    victim appeared (pre-aim), and how big the flick to the shot was.
 //!
 //! Each part becomes a 0..1 component; a weighted sum gives a 0..100 score.
-//! Kills by the same player close together are merged into one moment.
+//!
+//! Kills by the same player close together are merged into one moment, which
+//! becomes a multi-kill when it holds enough kills. Clutches (see [`clutch`])
+//! take in the kills the player made while alone. Every moment ends up with
+//! one 0..100 score so peeks, multi-kills and clutches rank in one list.
 
+pub mod clutch;
 pub mod weapons;
+
+pub use clutch::Clutch;
 
 use serde::Serialize;
 
@@ -64,6 +71,8 @@ pub struct KillAnalysis {
     /// How far the crosshair moved from exposure to the first shot (degrees).
     pub flick_deg: Option<f32>,
     pub is_peek: bool,
+    /// Worth showing from the victim's eyes too (see `Config::victim_pov_min_score`).
+    pub good_shot: bool,
     pub breakdown: Breakdown,
     pub score: f32,
     pub tags: Vec<String>,
@@ -75,6 +84,10 @@ pub struct Pov {
     pub steamid: u64,
     pub name: String,
     pub role: PovRole,
+    /// Part of the moment worth recording from these eyes. A victim's POV
+    /// covers only their own fight.
+    pub start_tick: u32,
+    pub end_tick: u32,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -84,28 +97,92 @@ pub enum PovRole {
     Victim,
 }
 
-/// A clip-worthy moment: one or more kills by the same player.
+/// Why a moment is worth a clip. One moment can be several at once, e.g. a
+/// clutch that contains a 3K and a peek.
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum HighlightKind {
+    Clutch,
+    MultiKill,
+    Peek,
+    /// A single kill that is none of the above (listed with `include_non_peeks`).
+    Kill,
+}
+
+impl HighlightKind {
+    pub const ALL: [HighlightKind; 4] = [
+        HighlightKind::Clutch,
+        HighlightKind::MultiKill,
+        HighlightKind::Peek,
+        HighlightKind::Kill,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HighlightKind::Clutch => "clutch",
+            HighlightKind::MultiKill => "multi-kill",
+            HighlightKind::Peek => "peek",
+            HighlightKind::Kill => "kill",
+        }
+    }
+
+    /// Accepts the label, the snake_case name and a few short forms.
+    pub fn parse(s: &str) -> Option<HighlightKind> {
+        match s
+            .trim()
+            .to_lowercase()
+            .replace(['-', '_', ' '], "")
+            .as_str()
+        {
+            "clutch" | "clutches" => Some(HighlightKind::Clutch),
+            "multikill" | "multikills" | "multi" => Some(HighlightKind::MultiKill),
+            "peek" | "peeks" => Some(HighlightKind::Peek),
+            "kill" | "kills" | "other" => Some(HighlightKind::Kill),
+            _ => None,
+        }
+    }
+}
+
+/// A clip-worthy moment: one or more kills by the same player, a clutch, or both.
 #[derive(Debug, Clone, Serialize)]
 pub struct Moment {
     pub rank: usize,
     pub round: Option<u32>,
     pub attacker: Slot,
     pub attacker_name: String,
+    /// Strongest kind first.
+    pub kinds: Vec<HighlightKind>,
+    /// Short description, e.g. "1v3 clutch · 3K · peek".
+    pub title: String,
     pub score: f32,
     pub start_tick: u32,
     pub end_tick: u32,
+    pub clutch: Option<Clutch>,
     pub kills: Vec<KillAnalysis>,
     pub povs: Vec<Pov>,
 }
 
+impl Moment {
+    pub fn has_kind(&self, kind: HighlightKind) -> bool {
+        self.kinds.contains(&kind)
+    }
+}
+
 /// Analyse every kill in the timeline and return ranked moments, best first.
-/// `only_attacker` keeps moments where that slot got the kills.
+/// `only_attacker` keeps moments where that slot got the kills (or clutched).
 pub fn find_moments(tl: &Timeline, cfg: &Config, only_attacker: Option<Slot>) -> Vec<Moment> {
     let mut analyses: Vec<KillAnalysis> = tl
         .kills
         .iter()
         .filter(|k| only_attacker.is_none_or(|a| k.attacker == a))
-        .filter_map(|k| analyze_kill(tl, cfg, k))
+        .filter(|k| !is_team_kill(tl, k))
+        .filter_map(|k| {
+            if weapons::is_gun(&k.weapon) {
+                analyze_kill(tl, cfg, k)
+            } else {
+                other_kill(tl, k)
+            }
+        })
         .collect();
     analyses.sort_by_key(|a| (a.attacker, a.tick));
 
@@ -127,14 +204,37 @@ pub fn find_moments(tl: &Timeline, cfg: &Config, only_attacker: Option<Slot>) ->
         }
     }
 
-    let mut moments: Vec<Moment> = groups
-        .into_iter()
-        .filter(|g| cfg.include_non_peeks || g.iter().any(|k| k.is_peek))
-        .map(|kills| build_moment(tl, cfg, kills))
-        .collect();
+    let mut moments = Vec::new();
+    // A clutch takes in every kill group of the clutching player that
+    // overlaps it, so the same kills never show up twice.
+    for c in clutch::find_clutches(tl, cfg) {
+        if only_attacker.is_some_and(|a| a != c.player) {
+            continue;
+        }
+        let round_end = tl
+            .round_at(c.start_tick)
+            .and_then(|r| r.end_tick)
+            .unwrap_or(c.end_tick);
+        let (inside, rest): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| {
+            g[0].attacker == c.player
+                && g.iter()
+                    .any(|k| k.tick >= c.start_tick && k.tick <= round_end)
+        });
+        groups = rest;
+        moments.push(build_moment(tl, cfg, inside, Some(c)));
+    }
+    for g in groups {
+        let m = build_moment(tl, cfg, vec![g], None);
+        let keep = m.kinds.iter().any(|&k| k != HighlightKind::Kill)
+            || (cfg.include_non_peeks && m.kills.iter().any(|k| weapons::is_gun(&k.weapon)));
+        if keep {
+            moments.push(m);
+        }
+    }
     moments.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
+            .then(b.kills.len().cmp(&a.kills.len()))
             .then(a.start_tick.cmp(&b.start_tick))
     });
     for (i, m) in moments.iter_mut().enumerate() {
@@ -143,30 +243,111 @@ pub fn find_moments(tl: &Timeline, cfg: &Config, only_attacker: Option<Slot>) ->
     moments
 }
 
-fn build_moment(tl: &Timeline, cfg: &Config, kills: Vec<KillAnalysis>) -> Moment {
-    let first = &kills[0];
-    let last = &kills[kills.len() - 1];
-    let fight_start = kills
+fn is_team_kill(tl: &Timeline, k: &Kill) -> bool {
+    match (tl.team_at(k.attacker, k.tick), tl.team_at(k.victim, k.tick)) {
+        (Some(a), Some(v)) => a == v && k.attacker != k.victim,
+        _ => false,
+    }
+}
+
+/// Tick where the fight for this kill started (first sight or first shot).
+fn fight_start(k: &KillAnalysis) -> u32 {
+    k.exposure_tick
+        .unwrap_or(k.first_shot_tick)
+        .min(k.first_shot_tick)
+}
+
+/// Score of kills by one player close together: the best kill plus a bonus
+/// for each extra kill, scaled by how quickly they came.
+fn group_score(cfg: &Config, tl: &Timeline, kills: &[KillAnalysis]) -> f32 {
+    let best = kills.iter().map(|k| k.score).fold(0.0f32, f32::max);
+    let n = kills.len() as u32;
+    if n < 2 || n < cfg.multikill_min_kills {
+        return best;
+    }
+    let span = tl.seconds((kills[kills.len() - 1].tick - kills[0].tick) as f32);
+    let avg_gap = span / (n - 1) as f32;
+    let pace = 0.6 + 0.4 * unlerp(avg_gap, cfg.multikill_gap_s, cfg.multikill_fast_s);
+    best + cfg.multikill_bonus * (n - 1) as f32 * pace
+}
+
+fn build_moment(
+    tl: &Timeline,
+    cfg: &Config,
+    groups: Vec<Vec<KillAnalysis>>,
+    clutch: Option<Clutch>,
+) -> Moment {
+    let mut kinds = Vec::new();
+    let group_best = groups
         .iter()
-        .map(|k| {
-            k.exposure_tick
-                .unwrap_or(k.first_shot_tick)
-                .min(k.first_shot_tick)
-        })
-        .min()
-        .unwrap_or(first.tick);
-    let peek_start = fight_start.saturating_sub(tl.ticks(cfg.peek_window_s));
-    let round = tl.round_at(first.tick);
-    let mut start_tick = peek_start.saturating_sub(tl.ticks(cfg.pre_roll_s));
+        .map(|g| group_score(cfg, tl, g))
+        .fold(0.0f32, f32::max);
+    let multi = groups
+        .iter()
+        .map(|g| g.len() as u32)
+        .max()
+        .filter(|&n| n >= cfg.multikill_min_kills.max(2));
+    let kills: Vec<KillAnalysis> = groups.into_iter().flatten().collect();
+    let attacker = clutch
+        .as_ref()
+        .map(|c| c.player)
+        .unwrap_or_else(|| kills[0].attacker);
+    let best_kill = kills.iter().map(|k| k.score).fold(0.0f32, f32::max);
+
+    let mut score = group_best;
+    if let Some(c) = &clutch {
+        kinds.push(HighlightKind::Clutch);
+        let mut base = cfg.clutch_base(c.opponents);
+        if !c.won {
+            base *= cfg.clutch_lost_factor;
+        }
+        let w = cfg.clutch_kill_weight.clamp(0.0, 1.0);
+        score = score.max(base * (1.0 - w) + best_kill * w);
+    }
+    if multi.is_some() {
+        kinds.push(HighlightKind::MultiKill);
+    }
+    if kills.iter().any(|k| k.is_peek) {
+        kinds.push(HighlightKind::Peek);
+    }
+    if kinds.is_empty() {
+        kinds.push(HighlightKind::Kill);
+    }
+    let score = score.clamp(0.0, 100.0);
+
+    // Clip range.
+    let first_fight = kills.iter().map(fight_start).min();
+    let lead = tl.ticks(cfg.peek_window_s + cfg.pre_roll_s);
+    let round = match (&clutch, kills.first()) {
+        (Some(c), _) => tl.round_at(c.start_tick),
+        (None, Some(k)) => tl.round_at(k.tick),
+        _ => None,
+    };
+    let (mut start_tick, end_tick) = match &clutch {
+        Some(c) => {
+            let last_kill = kills.iter().map(|k| k.tick).max().unwrap_or(c.end_tick);
+            let end = c.end_tick.max(last_kill) + tl.ticks(cfg.post_roll_s);
+            let mut start = c.start_tick.saturating_sub(tl.ticks(cfg.pre_roll_s));
+            let max_len = tl.ticks(cfg.clutch_max_s);
+            if end - start > max_len {
+                start = end.saturating_sub(max_len);
+                if let Some(f) = first_fight {
+                    start = start.min(f.saturating_sub(lead));
+                }
+            }
+            (start, end)
+        }
+        None => {
+            let start = first_fight.unwrap_or(0).saturating_sub(lead);
+            let end = kills.iter().map(|k| k.tick).max().unwrap_or(0) + tl.ticks(cfg.post_roll_s);
+            (start, end)
+        }
+    };
     if let Some(r) = round {
         start_tick = start_tick.max(r.live_tick);
     }
-    let end_tick = last.tick + tl.ticks(cfg.post_roll_s);
 
-    let best = kills.iter().map(|k| k.score).fold(0.0f32, f32::max);
-    let score = best + cfg.multikill_bonus * (kills.len() as f32 - 1.0);
-
-    let pov = |slot: Slot, role: PovRole| {
+    let pov = |slot: Slot, role: PovRole, start: u32, end: u32| {
         let p = tl.player(slot);
         Pov {
             slot,
@@ -175,26 +356,109 @@ fn build_moment(tl: &Timeline, cfg: &Config, kills: Vec<KillAnalysis>) -> Moment
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| format!("slot {slot}")),
             role,
+            start_tick: start,
+            end_tick: end,
         }
     };
-    let mut povs = vec![pov(first.attacker, PovRole::Killer)];
-    for k in &kills {
-        if !povs.iter().any(|p| p.slot == k.victim) {
-            povs.push(pov(k.victim, PovRole::Victim));
+    let mut povs = vec![pov(attacker, PovRole::Killer, start_tick, end_tick)];
+    // Victim POVs only for good shots, best first, then in kill order.
+    let mut shots: Vec<&KillAnalysis> = kills.iter().filter(|k| k.good_shot).collect();
+    shots.sort_by(|a, b| b.score.total_cmp(&a.score));
+    shots.truncate(cfg.max_victim_povs as usize);
+    shots.sort_by_key(|k| k.tick);
+    for k in shots {
+        if povs.iter().any(|p| p.slot == k.victim) {
+            continue;
         }
+        let start = fight_start(k).saturating_sub(lead).max(start_tick);
+        let end = (k.tick + tl.ticks(1.0)).min(end_tick);
+        povs.push(pov(k.victim, PovRole::Victim, start, end));
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(c) = &clutch {
+        parts.push(c.label());
+    }
+    if let Some(n) = multi {
+        parts.push(if n >= 5 {
+            "ace".into()
+        } else {
+            format!("{n}K")
+        });
+    }
+    if kinds.contains(&HighlightKind::Peek) {
+        parts.push("peek".into());
+    }
+    if parts.is_empty() {
+        parts.push(kills.first().map(|k| k.weapon.clone()).unwrap_or_default());
     }
 
     Moment {
         rank: 0,
         round: round.map(|r| r.number),
-        attacker: first.attacker,
+        attacker,
         attacker_name: povs[0].name.clone(),
+        kinds,
+        title: parts.join(" · "),
         score: (score * 10.0).round() / 10.0,
         start_tick,
         end_tick,
+        clutch,
         kills,
         povs,
     }
+}
+
+/// A kill with a knife, grenade, fire or zeus. It is never a peek, but it
+/// still counts towards a multi-kill or a clutch.
+fn other_kill(tl: &Timeline, kill: &Kill) -> Option<KillAnalysis> {
+    let w = kill.weapon.strip_prefix("weapon_").unwrap_or(&kill.weapon);
+    if kill.attacker == kill.victim || w.is_empty() || w == "world" {
+        return None;
+    }
+    if tl.round_at(kill.tick).is_none() && !tl.rounds.is_empty() {
+        return None;
+    }
+    let (tag, score) = if w.starts_with("knife") || w == "bayonet" {
+        ("knife", 45.0)
+    } else if w == "taser" {
+        ("zeus", 40.0)
+    } else if matches!(w, "inferno" | "molotov" | "incgrenade") {
+        ("fire", 25.0)
+    } else if w.contains("grenade") {
+        ("grenade", 30.0)
+    } else {
+        ("other", 20.0)
+    };
+    Some(KillAnalysis {
+        tick: kill.tick,
+        attacker: kill.attacker,
+        victim: kill.victim,
+        weapon: w.to_string(),
+        headshot: kill.headshot,
+        shots: 0,
+        first_shot_tick: kill.tick,
+        exposure_tick: None,
+        reaction_ms: None,
+        reaction_trusted: false,
+        prefire: false,
+        peak_speed: 0.0,
+        shot_speed: 0.0,
+        stop_ms: None,
+        travel: 0.0,
+        aim_error_deg: None,
+        flick_deg: None,
+        is_peek: false,
+        good_shot: false,
+        breakdown: Breakdown {
+            movement: 0.0,
+            reaction: 0.0,
+            aim: 0.0,
+            finish: 0.0,
+        },
+        score,
+        tags: vec![tag.to_string()],
+    })
 }
 
 /// Measure one kill. Returns None for kills that can never be a peek clip
@@ -378,6 +642,12 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
         tags.push("blind");
     }
 
+    let score = (score * 10.0).round() / 10.0;
+    let good_shot = score >= cfg.victim_pov_min_score
+        || tags
+            .iter()
+            .any(|t| cfg.victim_pov_tags.iter().any(|g| g == t));
+
     let r1 = |x: f32| (x * 100.0).round() / 100.0;
     Some(KillAnalysis {
         tick: k,
@@ -398,13 +668,14 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
         aim_error_deg: aim_error_deg.map(|x| (x * 10.0).round() / 10.0),
         flick_deg: flick_deg.map(|x| (x * 10.0).round() / 10.0),
         is_peek,
+        good_shot,
         breakdown: Breakdown {
             movement: r1(movement),
             reaction: r1(reaction),
             aim: r1(aim),
             finish: r1(finish),
         },
-        score: (score * 10.0).round() / 10.0,
+        score,
         tags: tags.into_iter().map(String::from).collect(),
     })
 }

@@ -50,13 +50,40 @@ pub struct Config {
     pub accurate_speed_ratio: f32,
     /// Kills by the same player closer than this form one moment (seconds).
     pub multikill_gap_s: f32,
+    /// Kills in one moment needed to call it a multi-kill.
+    pub multikill_min_kills: u32,
+    /// Average gap between kills at or under which a multi-kill gets its
+    /// full bonus (seconds). Slower ones get down to 60% of it.
+    pub multikill_fast_s: f32,
     /// Clip padding before the fight starts / after the last kill (seconds).
     pub pre_roll_s: f32,
     pub post_roll_s: f32,
-    /// List kills that were not peeks too (e.g. holding an angle).
+    /// Also list single kills that are not a peek, a multi-kill or a clutch
+    /// (e.g. holding an angle).
     pub include_non_peeks: bool,
+    /// Clutch needs at least this many enemies alive at its start (1 = 1v1).
+    pub clutch_min_opponents: u32,
+    /// Kills the player needs in a won clutch for it to be listed.
+    pub clutch_min_kills: u32,
+    /// Kills needed to list a lost clutch. 0 never lists lost clutches.
+    pub clutch_lost_min_kills: u32,
+    /// Base score of a won 1v1, 1v2, 1v3, 1v4 and 1v5.
+    pub clutch_scores: Vec<f32>,
+    /// A lost clutch gets this share of the base score.
+    pub clutch_lost_factor: f32,
+    /// Share of a clutch's score that comes from its best kill (0..1).
+    pub clutch_kill_weight: f32,
+    /// Longest clutch clip; longer ones start closer to the first fight (seconds).
+    pub clutch_max_s: f32,
+    /// A kill with at least this score counts as a good shot and also gets
+    /// the victim's POV recorded.
+    pub victim_pov_min_score: f32,
+    /// Kill tags that make a kill a good shot regardless of its score.
+    pub victim_pov_tags: Vec<String>,
+    /// Most victim POVs per moment (best shots first).
+    pub max_victim_povs: u32,
     pub weights: Weights,
-    /// Points added per extra kill in the same moment.
+    /// Points added per extra kill in a multi-kill (before the pace factor).
     pub multikill_bonus: f32,
     /// Reaction time (enemy visible -> first shot) mapped to 1.0 .. 0.0.
     pub reaction_best_ms: f32,
@@ -102,12 +129,24 @@ impl Default for Config {
             min_peek_speed: 140.0,
             min_peek_travel: 24.0,
             accurate_speed_ratio: 0.34,
-            multikill_gap_s: 3.0,
+            multikill_gap_s: 4.0,
+            multikill_min_kills: 2,
+            multikill_fast_s: 1.5,
             pre_roll_s: 3.0,
             post_roll_s: 2.0,
             include_non_peeks: false,
+            clutch_min_opponents: 1,
+            clutch_min_kills: 1,
+            clutch_lost_min_kills: 2,
+            clutch_scores: vec![60.0, 75.0, 88.0, 96.0, 100.0],
+            clutch_lost_factor: 0.6,
+            clutch_kill_weight: 0.25,
+            clutch_max_s: 45.0,
+            victim_pov_min_score: 70.0,
+            victim_pov_tags: ["one-tap", "flick", "noscope"].map(String::from).to_vec(),
+            max_victim_povs: 3,
             weights: Weights::default(),
-            multikill_bonus: 8.0,
+            multikill_bonus: 10.0,
             reaction_best_ms: 150.0,
             reaction_worst_ms: 700.0,
             reaction_floor_ms: 120.0,
@@ -121,6 +160,12 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Base score of a won 1vN clutch.
+    pub fn clutch_base(&self, opponents: u8) -> f32 {
+        let i = (opponents.max(1) as usize - 1).min(self.clutch_scores.len().saturating_sub(1));
+        self.clutch_scores.get(i).copied().unwrap_or(60.0)
+    }
+
     pub fn load(path: &Path) -> Result<Config> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;

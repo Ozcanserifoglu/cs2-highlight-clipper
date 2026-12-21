@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use cs2_clipper::config::Config;
-use cs2_clipper::detect::{PovRole, find_moments};
+use cs2_clipper::detect::{HighlightKind, PovRole, find_moments};
 use cs2_clipper::parse::parse_file;
 use cs2_clipper::plan::{RecordTemplates, build_plan};
 
@@ -41,6 +41,29 @@ fn mirage_test_demo() {
     assert_eq!(best.povs[0].role, PovRole::Killer);
     assert!(best.povs.iter().any(|p| p.role == PovRole::Victim));
     assert!(moments.windows(2).all(|w| w[0].score >= w[1].score));
+
+    // Round-by-round checks of this demo: Dog wins a 1v1 in round 5, two
+    // lost clutches have two kills each, and three quick 2Ks.
+    let clutches: Vec<_> = moments.iter().filter_map(|m| m.clutch.as_ref()).collect();
+    assert_eq!(clutches.len(), 3, "{clutches:#?}");
+    let won: Vec<_> = clutches.iter().filter(|c| c.won).collect();
+    assert_eq!(won.len(), 1);
+    assert_eq!((won[0].opponents, won[0].kills), (1, 1));
+    assert_eq!(tl.player(won[0].player).unwrap().name, "Dog");
+    let multi = moments
+        .iter()
+        .filter(|m| m.has_kind(HighlightKind::MultiKill))
+        .count();
+    assert_eq!(multi, 3);
+    // Victim POVs only for good shots, and never longer than the killer's.
+    for m in &moments {
+        let killer = &m.povs[0];
+        for v in m.povs.iter().filter(|p| p.role == PovRole::Victim) {
+            let k = m.kills.iter().find(|k| k.victim == v.slot).unwrap();
+            assert!(k.good_shot);
+            assert!(v.start_tick >= killer.start_tick && v.end_tick <= killer.end_tick);
+        }
+    }
 
     let plan = build_plan(
         &tl,
