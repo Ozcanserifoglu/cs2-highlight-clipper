@@ -41,7 +41,7 @@ jobs:
       - run: cargo build --release --all-features
         env:
           # The Steam relay address (repository variable). Empty: the app
-          # asks players for their own Steam Web API key.
+          # uses the CS Clipper worker built into the code.
           CS2CLIP_STEAM_RELAY: ${{ vars.STEAM_RELAY_URL }}
       - run: cargo test --release --all-features --lib
       - name: copy the program

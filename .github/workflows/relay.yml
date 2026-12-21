@@ -1,7 +1,8 @@
 name: relay
 
 # Deploys the Steam relay worker in relay/ to Cloudflare. Skips while the
-# repository has no CLOUDFLARE_API_TOKEN secret. See relay/README.md.
+# repository has no CLOUDFLARE_API_TOKEN secret, which is fine when the worker
+# is deployed from the Cloudflare dashboard instead. See relay/README.md.
 on:
   push:
     branches: [main]
@@ -35,4 +36,7 @@ jobs:
           STEAM_API_KEY: ${{ secrets.STEAM_API_KEY }}
         run: |
           npx --yes wrangler@4 deploy
-          printf '%s' "$STEAM_API_KEY" | npx --yes wrangler@4 secret put STEAM_API_KEY
+          # Leave a key set in the dashboard alone when there is no secret here.
+          if [ -n "$STEAM_API_KEY" ]; then
+            printf '%s' "$STEAM_API_KEY" | npx --yes wrangler@4 secret put STEAM_API_KEY
+          fi

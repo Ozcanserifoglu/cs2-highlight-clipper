@@ -608,7 +608,7 @@ mod tests {
         let http = FakeHttp::new(vec![]);
         let (r, _) = run(dir.path(), &http, &FakeGc(vec![]));
         let err = format!("{:#}", r.unwrap_err());
-        assert!(err.contains("Steam Web API key"), "{err}");
+        assert!(err.contains("SteamID64"), "{err}");
         assert!(http.urls.lock().unwrap().is_empty());
     }
 

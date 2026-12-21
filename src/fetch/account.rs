@@ -41,14 +41,27 @@ pub fn app_dir() -> PathBuf {
     }
 }
 
+/// The CS Clipper relay on Cloudflare, used when nothing else is set.
+pub const DEFAULT_STEAM_RELAY: &str = "https://csclipper-steam.serifogluozcan.workers.dev";
+
 /// The CS Clipper relay that asks Steam with its own API key, so players
 /// need none. `CS2CLIP_STEAM_RELAY` at run time wins over the address built
-/// into release builds (the repository variable `STEAM_RELAY_URL`).
+/// in at compile time (the repository variable `STEAM_RELAY_URL`), and both
+/// win over [`DEFAULT_STEAM_RELAY`].
 pub fn steam_relay() -> Option<String> {
-    std::env::var("CS2CLIP_STEAM_RELAY")
-        .ok()
-        .or_else(|| option_env!("CS2CLIP_STEAM_RELAY").map(str::to_string))
-        .map(|s| s.trim().trim_end_matches('/').to_string())
+    relay_from(
+        std::env::var("CS2CLIP_STEAM_RELAY").ok().as_deref(),
+        option_env!("CS2CLIP_STEAM_RELAY"),
+    )
+}
+
+fn relay_from(run_time: Option<&str>, built_in: Option<&str>) -> Option<String> {
+    [run_time, built_in, Some(DEFAULT_STEAM_RELAY)]
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim().trim_end_matches('/'))
+        .find(|s| !s.is_empty())
+        .map(str::to_string)
         .filter(|s| s.starts_with("https://") || s.starts_with("http://127.0.0.1"))
 }
 
@@ -282,7 +295,7 @@ mod tests {
     fn missing_file_is_empty_account() {
         let dir = tempfile::tempdir().unwrap();
         let a = Account::load(dir.path()).unwrap();
-        assert_eq!(a.missing_for_steam().len(), 3);
+        assert_eq!(a.missing_for_steam().len(), 2);
     }
 
     #[test]
@@ -315,5 +328,23 @@ mod tests {
         let a = Account::load(dir.path()).unwrap();
         assert_eq!(a.steamid, "76561198000000001");
         assert_eq!(a.auth_code, "ABCD-EFGHI-JKLM");
+    }
+
+    #[test]
+    fn relay_falls_back_to_the_built_in_server() {
+        assert_eq!(relay_from(None, None).as_deref(), Some(DEFAULT_STEAM_RELAY));
+        assert_eq!(
+            relay_from(Some(""), Some("  ")).as_deref(),
+            Some(DEFAULT_STEAM_RELAY)
+        );
+        assert_eq!(
+            relay_from(None, Some("https://relay.example/")).as_deref(),
+            Some("https://relay.example")
+        );
+        assert_eq!(
+            relay_from(Some("http://127.0.0.1:8787"), Some("https://relay.example")).as_deref(),
+            Some("http://127.0.0.1:8787")
+        );
+        assert_eq!(relay_from(Some("http://evil.example"), None), None);
     }
 }

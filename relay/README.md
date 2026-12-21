@@ -6,10 +6,12 @@ A Cloudflare Worker that lets CS Clipper ask Steam for new matches without each 
 
 ## Deploying
 
-The `relay` workflow deploys it on every change under `relay/`, once the repository has three secrets:
+The live worker is `https://csclipper-steam.serifogluozcan.workers.dev`, and the app uses that address unless `CS2CLIP_STEAM_RELAY` (at build or run time) names another. Until the worker has its `STEAM_API_KEY` secret, `/v1/next-code` answers 503 and the app says to try again later.
+
+The worker can be deployed from the Cloudflare dashboard, with `STEAM_API_KEY` added there under Settings > Variables and Secrets. The `relay` workflow can deploy it too, on every change under `relay/`, once the repository has these secrets; without `CLOUDFLARE_API_TOKEN` it skips, and without `STEAM_API_KEY` it leaves the key set in the dashboard alone:
 
 - `CLOUDFLARE_API_TOKEN`: a Cloudflare API token made from the "Edit Cloudflare Workers" template
 - `CLOUDFLARE_ACCOUNT_ID`: shown on the Workers page of the Cloudflare dashboard
 - `STEAM_API_KEY`: a key from <https://steamcommunity.com/dev/apikey>
 
-Then set the repository variable `STEAM_RELAY_URL` to the worker's address (for example `https://csclipper-steam.<account>.workers.dev`). Release builds read it, and the app stops asking players for an API key.
+To point release builds at another worker, set the repository variable `STEAM_RELAY_URL`.

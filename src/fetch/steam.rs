@@ -40,9 +40,9 @@ impl ScanStop {
                  code of one of your recent matches."
                     .into(),
             ),
-            ScanStop::RetryLater => {
-                Some("Steam asked to slow down. Try again in a few minutes.".into())
-            }
+            ScanStop::RetryLater => Some(
+                "Steam or the CS Clipper server asked to wait. Try again in a few minutes.".into(),
+            ),
             ScanStop::Other(s) => Some(format!("The Steam Web API answered with HTTP {s}.")),
         }
     }

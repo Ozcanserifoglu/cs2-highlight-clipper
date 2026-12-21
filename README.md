@@ -138,7 +138,7 @@ Valve keeps matchmaking and Premier demos for about a month. To have them downlo
 
 That is all. The first check asks Steam for your latest match by itself, through the same connection CS2 uses for its Your Matches tab, and starts from there. If that fails, paste the share code of one recent match (`CSGO-xxxxx-...`, on the same Steam Support page) into the optional field.
 
-Release builds ask Steam through a small CS Clipper server that holds the Steam Web API key, so you need none of your own. The server passes your SteamID, match history code and last share code to Steam and keeps nothing; its code is in [relay/](relay/). A build without that server shows a field for your own key from <https://steamcommunity.com/dev/apikey>.
+Release builds ask Steam through a small CS Clipper server that holds the Steam Web API key, so you need none of your own. The server passes your SteamID, match history code and last share code to Steam and keeps nothing; its code is in [relay/](relay/). If you build it yourself, `CS2CLIP_STEAM_RELAY` points it at another server.
 
 Then press **Check for new matches**, or run `cs2clip fetch`. For each new match, the app gets the share code from the Steam Web API, asks Valve's Game Coordinator for the demo link, downloads and unpacks the demo, and ranks its moments. The demos land in a `demos` folder next to `account.toml` unless you pick another one.
 
