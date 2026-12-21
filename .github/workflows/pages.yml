@@ -21,7 +21,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Until Pages is switched on, say so and stop here instead of failing.
+  # Until Pages is switched on, the site is still built (so a broken build
+  # shows up) but not published, and the run leaves a notice instead of failing.
   check:
     runs-on: ubuntu-latest
     outputs:
@@ -40,11 +41,11 @@ jobs:
 
   build:
     needs: check
-    if: needs.check.outputs.enabled == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - id: pages
+        if: needs.check.outputs.enabled == 'true'
         uses: actions/configure-pages@v5
       - uses: actions/setup-node@v5
         with:
@@ -57,13 +58,15 @@ jobs:
           npm ci
           npm run build
         env:
-          SITE_URL: ${{ steps.pages.outputs.base_url }}/
-      - uses: actions/upload-pages-artifact@v4
+          SITE_URL: ${{ steps.pages.outputs.base_url && format('{0}/', steps.pages.outputs.base_url) || '' }}
+      - if: needs.check.outputs.enabled == 'true'
+        uses: actions/upload-pages-artifact@v4
         with:
           path: site/dist
 
   deploy:
-    needs: build
+    needs: [check, build]
+    if: needs.check.outputs.enabled == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
