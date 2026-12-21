@@ -12,7 +12,7 @@ It can also fetch the demos for you. Your new matchmaking and Premier matches ar
 
 CS Clipper is written in Rust and ships as one Windows program, `cs2clip.exe`. Started with no command it opens the desktop app; started with a command (`cs2clip analyze match.dem`) it works on the command line. It also keeps itself up to date from the Releases page.
 
-![CS Clipper with the public Mirage test demo open](docs/screenshot.png)
+![CS Clipper with the public Mirage test demo open, players renamed to made-up names](docs/screenshot.png)
 
 ## What works today
 
@@ -191,21 +191,21 @@ cs2clip --config clipper.toml analyze match.dem
 
 `-p` takes a SteamID64 or any part of a player name. `-k` (or `--kind`) takes `clutch`, `multikill`, `peek` and `kill`, comma separated, on both `analyze` and `plan`.
 
-Output on the public Mirage test demo, trimmed:
+Output on the public Mirage test demo, trimmed, with the players renamed to made-up names:
 
 ```
 map de_mirage | 64 kills | 24 moments found
 3 clutches, 3 multikills, 23 peeks
 
-#1  score  93.3  round 7   NIGHTSOUL  [peek]  ticks 41437-41824 (6.0s)
-     -> povergo with ak47 | peak 215 u/s, shot at 0 u/s, stop 63ms | react 297ms | aim off 0.1° | 1 shot(s) | [wide swing, counter-strafe, one-tap, pre-aim]
+#1  score  93.3  round 7   blinkr  [peek]  ticks 41437-41824 (6.0s)
+     -> Quillon with ak47 | peak 215 u/s, shot at 0 u/s, stop 63ms | react 297ms | aim off 0.1° | 1 shot(s) | [wide swing, counter-strafe, one-tap, pre-aim]
         move 1.00 react 0.73 aim 1.00 finish 1.00 = 93.3  (good shot: victim POV)
-     record POVs: NIGHTSOUL (Killer, 6.0s), povergo (Victim, 5.0s)
+     record POVs: blinkr (Killer, 6.0s), Quillon (Victim, 5.0s)
 
-#18 score  60.0  round 5   Dog  [1v1 clutch · peek]  ticks 30651-31325 (10.5s)
+#18 score  60.0  round 5   fennek  [1v1 clutch · peek]  ticks 30651-31325 (10.5s)
      1v1 clutch from tick 30843, 1 kill while alone
-     -> 123 with m4a1_silencer | ... | [peek, counter-strafe, pre-aim]
-     record POVs: Dog (Killer, 10.5s)
+     -> Kestrel with m4a1_silencer | ... | [peek, counter-strafe, pre-aim]
+     record POVs: fennek (Killer, 10.5s)
 ```
 
 ## How a peek is scored
