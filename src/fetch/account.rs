@@ -1,0 +1,288 @@
+//! `account.toml`: the player's Steam details and where demos go.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+pub const ACCOUNT_FILE: &str = "account.toml";
+
+/// Folder for `account.toml`, `library.json` and (by default) the demos.
+///
+/// `CS2CLIP_HOME` wins when set. Otherwise `%APPDATA%\cs2clip` on Windows,
+/// `~/Library/Application Support/cs2clip` on macOS and
+/// `$XDG_CONFIG_HOME/cs2clip` (or `~/.config/cs2clip`) elsewhere.
+pub fn app_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("CS2CLIP_HOME") {
+        return PathBuf::from(p);
+    }
+    let home = || {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+    };
+    if cfg!(windows) {
+        if let Some(p) = std::env::var_os("APPDATA") {
+            return PathBuf::from(p).join("cs2clip");
+        }
+        return home().join("AppData").join("Roaming").join("cs2clip");
+    }
+    if cfg!(target_os = "macos") {
+        return home()
+            .join("Library")
+            .join("Application Support")
+            .join("cs2clip");
+    }
+    match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(p) if !p.is_empty() => PathBuf::from(p).join("cs2clip"),
+        _ => home().join(".config").join("cs2clip"),
+    }
+}
+
+/// The user's Downloads folder, the usual place FACEIT demos land.
+pub fn downloads_dir() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .filter(|_| cfg!(windows))
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join("Downloads")
+}
+
+/// Everything the fetcher needs to know about the player. Kept in
+/// `account.toml` in [`app_dir`]. The API key and auth code are secrets:
+/// `Debug` hides them and nothing here logs them.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Account {
+    /// Steam Web API key, from steamcommunity.com/dev/apikey.
+    pub steam_api_key: String,
+    /// SteamID64 of the player, 17 digits starting with 7656119.
+    pub steamid: String,
+    /// Match history authentication code (Steam Support, CS2 match history).
+    pub auth_code: String,
+    /// Share code of the newest match we know about. The fetcher moves it
+    /// forward on its own.
+    pub last_share_code: String,
+    /// Path to the boiler-writter program.
+    pub boiler_writter: String,
+    /// Where downloaded demos go. Empty: `<app dir>/demos`.
+    pub demos_dir: String,
+    /// Folder to watch for downloaded demos. Empty: the Downloads folder.
+    pub watch_dir: String,
+}
+
+impl fmt::Debug for Account {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let hidden = |s: &str| if s.is_empty() { "" } else { "<set>" };
+        f.debug_struct("Account")
+            .field("steam_api_key", &hidden(&self.steam_api_key))
+            .field("steamid", &self.steamid)
+            .field("auth_code", &hidden(&self.auth_code))
+            .field("last_share_code", &self.last_share_code)
+            .field("boiler_writter", &self.boiler_writter)
+            .field("demos_dir", &self.demos_dir)
+            .field("watch_dir", &self.watch_dir)
+            .finish()
+    }
+}
+
+impl Account {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join(ACCOUNT_FILE)
+    }
+
+    /// Load `account.toml` from `dir`. A missing file gives an empty account.
+    pub fn load(dir: &Path) -> Result<Account> {
+        let path = Self::path(dir);
+        if !path.exists() {
+            return Ok(Account::default());
+        }
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let mut a: Account =
+            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        a.trim();
+        Ok(a)
+    }
+
+    /// Write `account.toml`, readable only by the user on Unix.
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let path = Self::path(dir);
+        let text = format!(
+            "# cs2clip account settings. Holds your Steam Web API key and match\n\
+             # history auth code: do not share this file or commit it anywhere.\n\n{}",
+            toml::to_string_pretty(self).expect("account serializes")
+        );
+        write_private(&path, text.as_bytes())
+    }
+
+    fn trim(&mut self) {
+        for s in [
+            &mut self.steam_api_key,
+            &mut self.steamid,
+            &mut self.auth_code,
+            &mut self.last_share_code,
+            &mut self.boiler_writter,
+            &mut self.demos_dir,
+            &mut self.watch_dir,
+        ] {
+            *s = s.trim().to_string();
+        }
+    }
+
+    pub fn steamid64(&self) -> Result<u64> {
+        let id: u64 = self
+            .steamid
+            .trim()
+            .parse()
+            .context("the SteamID64 should be a 17 digit number")?;
+        if !(76_561_197_960_265_728..=76_561_202_255_233_023).contains(&id) {
+            bail!("{id} does not look like a SteamID64 (17 digits starting with 7656119)");
+        }
+        Ok(id)
+    }
+
+    /// Fields still missing before a Steam check can run.
+    pub fn missing_for_steam(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.steam_api_key.trim().is_empty() {
+            out.push("Steam Web API key");
+        }
+        if self.steamid.trim().is_empty() {
+            out.push("SteamID64");
+        }
+        if self.auth_code.trim().is_empty() {
+            out.push("match history auth code");
+        }
+        if self.last_share_code.trim().is_empty() {
+            out.push("share code of a recent match");
+        }
+        if self.boiler_writter.trim().is_empty() {
+            out.push("path to boiler-writter");
+        }
+        out
+    }
+
+    pub fn demos_dir(&self, app_dir: &Path) -> PathBuf {
+        if self.demos_dir.trim().is_empty() {
+            app_dir.join("demos")
+        } else {
+            PathBuf::from(self.demos_dir.trim())
+        }
+    }
+
+    pub fn watch_dir(&self) -> PathBuf {
+        if self.watch_dir.trim().is_empty() {
+            downloads_dir()
+        } else {
+            PathBuf::from(self.watch_dir.trim())
+        }
+    }
+
+    /// Strings that must never show up in logs.
+    pub fn secrets(&self) -> [&str; 2] {
+        [self.steam_api_key.as_str(), self.auth_code.as_str()]
+    }
+}
+
+/// Write a file through a temp file and a rename, so a crash never leaves
+/// half a file. On Unix the file is made readable by the owner only.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts
+            .open(&tmp)
+            .with_context(|| format!("writing {}", tmp.display()))?;
+        f.write_all(bytes)?;
+        f.sync_all().ok();
+    }
+    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filled() -> Account {
+        Account {
+            steam_api_key: "0123456789ABCDEF0123456789ABCDEF".into(),
+            steamid: "76561198000000001".into(),
+            auth_code: "ABCD-EFGHI-JKLM".into(),
+            last_share_code: "CSGO-GADqf-jjyJ8-cSP2r-smZRo-TO2xK".into(),
+            boiler_writter: "/opt/boiler-writter".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn save_and_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = filled();
+        a.save(dir.path()).unwrap();
+        assert_eq!(Account::load(dir.path()).unwrap(), a);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(Account::path(dir.path()))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(
+                mode & 0o077,
+                0,
+                "account.toml must not be readable by others"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_file_is_empty_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Account::load(dir.path()).unwrap();
+        assert_eq!(a.missing_for_steam().len(), 5);
+    }
+
+    #[test]
+    fn debug_hides_secrets() {
+        let text = format!("{:?}", filled());
+        assert!(!text.contains("0123456789ABCDEF"));
+        assert!(!text.contains("ABCD-EFGHI-JKLM"));
+        assert!(text.contains("76561198000000001"));
+    }
+
+    #[test]
+    fn steamid_checks() {
+        let mut a = filled();
+        assert_eq!(a.steamid64().unwrap(), 76561198000000001);
+        a.steamid = "12345".into();
+        assert!(a.steamid64().is_err());
+        a.steamid = "abc".into();
+        assert!(a.steamid64().is_err());
+        assert!(filled().missing_for_steam().is_empty());
+    }
+
+    #[test]
+    fn trims_pasted_values() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            Account::path(dir.path()),
+            "steamid = \" 76561198000000001 \"\nauth_code = \"ABCD-EFGHI-JKLM\\n\"\n",
+        )
+        .unwrap();
+        let a = Account::load(dir.path()).unwrap();
+        assert_eq!(a.steamid, "76561198000000001");
+        assert_eq!(a.auth_code, "ABCD-EFGHI-JKLM");
+    }
+}

@@ -26,31 +26,20 @@ const MAX_PLAYER_SLOTS: usize = 64;
 const CELL_WIDTH: f32 = 512.0;
 const WORLD_HALF: f32 = 16384.0;
 
-/// Parse a demo file from disk. `.dem.gz` (FACEIT) and `.dem.bz2` (Valve)
-/// are decompressed in memory first.
+/// Parse a demo file from disk. `.dem.gz`, `.dem.zst` (FACEIT) and
+/// `.dem.bz2` (Valve) are unpacked in memory first.
 pub fn parse_file(path: &Path) -> Result<Timeline> {
     let bytes = read_demo(path)?;
     parse_bytes(&bytes).with_context(|| format!("parsing {}", path.display()))
 }
 
-/// Read a demo, decompressing gzip / bzip2 by their magic bytes.
+/// Read a demo, unpacking gzip, bzip2 or zstd by their first bytes.
 pub fn read_demo(path: &Path) -> Result<Vec<u8>> {
-    use std::io::Read;
-    let raw = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let f = std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
     let mut out = Vec::new();
-    if raw.starts_with(&[0x1f, 0x8b]) {
-        flate2::read::GzDecoder::new(raw.as_slice())
-            .read_to_end(&mut out)
-            .with_context(|| format!("gunzip {}", path.display()))?;
-        Ok(out)
-    } else if raw.starts_with(b"BZh") {
-        bzip2::read::BzDecoder::new(raw.as_slice())
-            .read_to_end(&mut out)
-            .with_context(|| format!("bunzip2 {}", path.display()))?;
-        Ok(out)
-    } else {
-        Ok(raw)
-    }
+    crate::fetch::unpack::unpack(f, &mut out)
+        .with_context(|| format!("reading {}", path.display()))?;
+    Ok(out)
 }
 
 /// Parse demo bytes that are already in memory.

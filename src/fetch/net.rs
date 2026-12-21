@@ -1,0 +1,46 @@
+//! HTTP behind a small trait, so tests can serve canned replies.
+
+use std::io::Read;
+use std::time::Duration;
+
+use anyhow::Result;
+
+pub type Body = Box<dyn Read + Send>;
+
+pub trait Http: Send + Sync {
+    /// GET `url`. Any status comes back as `Ok`; only network errors fail.
+    fn get(&self, url: &str) -> Result<(u16, Body)>;
+}
+
+/// The real client.
+pub struct UreqHttp {
+    agent: ureq::Agent,
+}
+
+impl Default for UreqHttp {
+    fn default() -> Self {
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .user_agent(concat!("cs2clip/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .into();
+        UreqHttp { agent }
+    }
+}
+
+impl Http for UreqHttp {
+    fn get(&self, url: &str) -> Result<(u16, Body)> {
+        let resp = self.agent.get(url).call()?;
+        let status = resp.status().as_u16();
+        Ok((status, Box::new(resp.into_body().into_reader())))
+    }
+}
+
+/// Read a short reply body as text (at most 64 KiB).
+pub fn read_text(body: Body) -> String {
+    let mut s = String::new();
+    let _ = body.take(64 * 1024).read_to_string(&mut s);
+    s
+}

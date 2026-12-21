@@ -66,6 +66,28 @@ pub fn decode_share_code(code: &str) -> Result<MatchInfo> {
     })
 }
 
+/// Build the share code for a match (the reverse of [`decode_share_code`]).
+pub fn encode_share_code(m: &MatchInfo) -> String {
+    let mut big = [0u8; 18];
+    big[0..8].copy_from_slice(&m.match_id.to_le_bytes());
+    big[8..16].copy_from_slice(&m.outcome_id.to_le_bytes());
+    big[16..18].copy_from_slice(&m.token.to_le_bytes());
+    let dict: Vec<char> = DICTIONARY.chars().collect();
+    let mut chars = String::with_capacity(25);
+    for _ in 0..25 {
+        // big, rem = big / 57, big % 57 (big-endian byte array)
+        let mut rem = 0u32;
+        for b in big.iter_mut() {
+            let v = (rem << 8) | *b as u32;
+            *b = (v / 57) as u8;
+            rem = v % 57;
+        }
+        chars.push(dict[rem as usize]);
+    }
+    let parts: Vec<&str> = (0..5).map(|i| &chars[i * 5..i * 5 + 5]).collect();
+    format!("CSGO-{}", parts.join("-"))
+}
+
 /// Arguments for boiler-writter to fetch one match:
 /// `boiler-writter <output file> <match id> <outcome id> <token>`.
 /// TODO: check the exact argument order against boiler-writter's README on the PC.
@@ -141,7 +163,9 @@ pub fn is_demo_file(p: &Path) -> bool {
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_lowercase();
-    name.ends_with(".dem") || name.ends_with(".dem.gz") || name.ends_with(".dem.bz2")
+    [".dem", ".dem.gz", ".dem.bz2", ".dem.zst"]
+        .iter()
+        .any(|ext| name.ends_with(ext))
 }
 
 fn enc(s: &str) -> String {
@@ -166,6 +190,18 @@ mod tests {
         assert_eq!(m.match_id, 3230642215713767580);
         assert_eq!(m.outcome_id, 3230647599455273103);
         assert_eq!(m.token, 55788);
+    }
+
+    #[test]
+    fn encodes_back() {
+        let code = "CSGO-GADqf-jjyJ8-cSP2r-smZRo-TO2xK";
+        assert_eq!(encode_share_code(&decode_share_code(code).unwrap()), code);
+        let m = MatchInfo {
+            match_id: 99,
+            outcome_id: 12345,
+            token: 7,
+        };
+        assert_eq!(decode_share_code(&encode_share_code(&m)).unwrap(), m);
     }
 
     #[test]

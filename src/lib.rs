@@ -4,6 +4,7 @@
 pub mod config;
 pub mod detect;
 pub mod download;
+pub mod fetch;
 pub mod geometry;
 pub mod model;
 pub mod parse;
