@@ -351,6 +351,18 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_real_reply_if_given() {
+        let Some(p) = std::env::var_os("CS2CLIP_RELEASE_JSON") else {
+            return;
+        };
+        let r = parse_release(&std::fs::read_to_string(p).unwrap())
+            .unwrap()
+            .unwrap();
+        eprintln!("{r:?}");
+        assert!(r.exe_url.is_some() && r.sha256_url.is_some());
+    }
+
+    #[test]
     fn sha_lines() {
         assert!(parse_sha256(&"ab".repeat(32)).is_some());
         assert!(parse_sha256(&format!("{}  file.zip", "AB".repeat(32))).is_some());
