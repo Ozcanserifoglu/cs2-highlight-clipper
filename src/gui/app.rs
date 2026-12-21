@@ -14,7 +14,18 @@ use cs2_clipper::model::{PlayerInfo, Slot, Timeline};
 use cs2_clipper::parse;
 use cs2_clipper::plan::{ClipPlan, RecordingPlan, build_plan};
 
+use crate::matches::MatchesView;
 use crate::theme::{self, ACCENT, CARD, GREEN, LINE, MUTED, RED};
+
+/// Which screen shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum View {
+    /// One demo's ranked moments.
+    #[default]
+    Highlights,
+    /// Steam details, fetched demos and the watched folder.
+    Matches,
+}
 
 /// Kinds with their own filter switch, in the order shown.
 const FILTER_KINDS: [(HighlightKind, &str); 3] = [
@@ -37,6 +48,10 @@ struct Loading {
 
 #[derive(Default)]
 pub struct ClipperApp {
+    pub view: View,
+    pub matches: MatchesView,
+    /// Pick this player (SteamID64 or name) when the next demo opens.
+    pub preferred_player: Option<String>,
     pub settings: Settings,
     pub settings_path: Option<PathBuf>,
     pub demo: Option<Demo>,
@@ -77,6 +92,7 @@ impl ClipperApp {
             ctx.request_repaint();
         });
         self.status = None;
+        self.view = View::Highlights;
         self.loading = Some(Loading { path, rx });
     }
 
@@ -108,7 +124,10 @@ impl ClipperApp {
             tl: Arc::new(tl),
             players,
         });
-        self.player = None;
+        self.player = self.preferred_player.take().and_then(|q| {
+            let demo = self.demo.as_ref()?;
+            demo.tl.find_player(&q).map(|p| p.slot)
+        });
         self.recompute();
     }
 
@@ -177,7 +196,7 @@ impl ClipperApp {
     fn pick_demo(&mut self, ctx: &egui::Context) {
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Open a CS2 demo")
-            .add_filter("CS2 demo", &["dem", "gz", "bz2"])
+            .add_filter("CS2 demo", &["dem", "gz", "bz2", "zst"])
             .pick_file()
         {
             self.open(path, ctx);
@@ -236,6 +255,7 @@ impl ClipperApp {
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.poll_loading();
         let ctx = ui.ctx().clone();
+        self.matches.tick(&ctx, &self.settings);
 
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
@@ -263,6 +283,16 @@ impl ClipperApp {
                     .inner_margin(egui::Margin::symmetric(14, 5)),
             )
             .show(ui, |ui| self.status_bar(ui));
+
+        if self.view == View::Matches {
+            if let Some(path) = self.matches.show(ui, &self.settings) {
+                let me = self.matches.account.steamid.trim().to_string();
+                self.preferred_player = (!me.is_empty()).then_some(me);
+                self.view = View::Highlights;
+                self.open(path, &ctx);
+            }
+            return;
+        }
 
         if self.demo.is_some() {
             egui::Panel::left("filters")
@@ -320,6 +350,26 @@ impl ClipperApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new("cs2clip").size(18.0).strong().color(ACCENT));
             ui.add_space(8.0);
+            for (view, label) in [
+                (View::Highlights, "Highlights"),
+                (View::Matches, "My matches"),
+            ] {
+                if ui.selectable_label(self.view == view, label).clicked() {
+                    self.view = view;
+                }
+            }
+            if self.matches.busy() || self.matches.watching {
+                ui.label(
+                    RichText::new(if self.matches.busy() {
+                        "working…"
+                    } else {
+                        "watching folder"
+                    })
+                    .small()
+                    .color(MUTED),
+                );
+            }
+            ui.add_space(8.0);
             if ui.button("Open demo…").clicked() {
                 let ctx = ui.ctx().clone();
                 self.pick_demo(&ctx);
@@ -369,7 +419,7 @@ impl ClipperApp {
             ui.add_space(4.0);
             ui.label(
                 RichText::new(
-                    "Drag a .dem, .dem.gz or .dem.bz2 file onto this window, or pick one.",
+                    "Drag a .dem, .dem.gz, .dem.zst or .dem.bz2 file onto this window, or pick one.",
                 )
                 .color(MUTED),
             );
@@ -380,6 +430,13 @@ impl ClipperApp {
             if ui.add(open).clicked() {
                 let ctx = ui.ctx().clone();
                 self.pick_demo(&ctx);
+            }
+            ui.add_space(6.0);
+            if ui
+                .add(egui::Button::new("Get my matches from Steam").min_size(egui::vec2(220.0, 32.0)))
+                .clicked()
+            {
+                self.view = View::Matches;
             }
             ui.add_space(24.0);
             ui.label(

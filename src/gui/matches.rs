@@ -1,0 +1,617 @@
+//! The "My matches" screen: Steam details, the check for new matches, the
+//! watched folder and the list of fetched demos.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align, Layout, RichText, ScrollArea};
+
+use cs2_clipper::config::Settings;
+use cs2_clipper::fetch::gc::BoilerWritter;
+use cs2_clipper::fetch::net::UreqHttp;
+use cs2_clipper::fetch::sync::{Ctx, check_steam, import_file};
+use cs2_clipper::fetch::watch::FolderWatcher;
+use cs2_clipper::fetch::{Account, Entry, Library, Source, Status, app_dir};
+
+use crate::theme::{self, ACCENT, BLUE, CARD, GREEN, MUTED, RED};
+
+/// How often the watched folder is read.
+const POLL_EVERY: Duration = Duration::from_secs(3);
+
+enum JobMsg {
+    Log(String),
+    Done(Result<String, String>),
+}
+
+struct Job {
+    rx: Receiver<JobMsg>,
+}
+
+pub struct MatchesView {
+    pub home: PathBuf,
+    loaded: bool,
+    /// What the form shows; saved before every check.
+    pub account: Account,
+    saved: Account,
+    pub library: Library,
+    job: Option<Job>,
+    /// Latest progress lines, newest last.
+    pub log: VecDeque<String>,
+    pub watching: bool,
+    watcher: Option<FolderWatcher>,
+    next_poll: Option<Instant>,
+    queue: VecDeque<PathBuf>,
+    pub message: Option<(String, bool)>,
+}
+
+impl Default for MatchesView {
+    fn default() -> Self {
+        MatchesView {
+            home: app_dir(),
+            loaded: false,
+            account: Account::default(),
+            saved: Account::default(),
+            library: Library::default(),
+            job: None,
+            log: VecDeque::new(),
+            watching: false,
+            watcher: None,
+            next_poll: None,
+            queue: VecDeque::new(),
+            message: None,
+        }
+    }
+}
+
+impl MatchesView {
+    /// A view on the app folder `home`, read right away.
+    #[cfg(test)]
+    pub fn new(home: PathBuf) -> Self {
+        let mut v = MatchesView {
+            home,
+            ..Default::default()
+        };
+        v.load();
+        v
+    }
+
+    fn load(&mut self) {
+        self.loaded = true;
+        match Account::load(&self.home) {
+            Ok(a) => {
+                self.account = a.clone();
+                self.saved = a;
+            }
+            Err(e) => self.message = Some((format!("{e:#}"), true)),
+        }
+        self.reload_library();
+    }
+
+    fn reload_library(&mut self) {
+        match Library::load(&self.home) {
+            Ok(l) => self.library = l,
+            Err(e) => self.message = Some((format!("{e:#}"), true)),
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
+    fn save_account(&mut self) -> bool {
+        match self.account.save(&self.home) {
+            Ok(()) => {
+                self.saved = self.account.clone();
+                true
+            }
+            Err(e) => {
+                self.message = Some((format!("Could not save: {e:#}"), true));
+                false
+            }
+        }
+    }
+
+    fn push_log(&mut self, line: String) {
+        self.log.push_back(line);
+        while self.log.len() > 6 {
+            self.log.pop_front();
+        }
+    }
+
+    /// Run `work` on a thread, with progress lines coming back here.
+    fn start<F>(&mut self, ctx: &egui::Context, work: F)
+    where
+        F: FnOnce(&Path, &mut dyn FnMut(&str)) -> Result<String, String> + Send + 'static,
+    {
+        let (tx, rx) = channel();
+        let home = self.home.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let log_tx = tx.clone();
+            let log_ctx = ctx.clone();
+            let mut log = move |l: &str| {
+                let _ = log_tx.send(JobMsg::Log(l.to_string()));
+                log_ctx.request_repaint();
+            };
+            let result = work(&home, &mut log);
+            let _ = tx.send(JobMsg::Done(result));
+            ctx.request_repaint();
+        });
+        self.message = None;
+        self.job = Some(Job { rx });
+    }
+
+    pub fn check_steam(&mut self, ctx: &egui::Context, settings: &Settings) {
+        if self.busy() || !self.save_account() {
+            return;
+        }
+        let settings = settings.clone();
+        let exe = self.account.boiler_writter.clone();
+        self.start(ctx, move |home, log| {
+            let http = UreqHttp::default();
+            let gc = BoilerWritter::new(exe);
+            check_steam(&mut Ctx {
+                dir: home,
+                http: &http,
+                gc: &gc,
+                settings: &settings,
+                analyze: true,
+                max_codes: 20,
+                pause: Duration::from_millis(1500),
+                log,
+            })
+            .map(|r| r.sentence())
+            .map_err(|e| format!("{e:#}"))
+        });
+    }
+
+    fn import(&mut self, ctx: &egui::Context, settings: &Settings, files: Vec<PathBuf>) {
+        if self.busy() || files.is_empty() || !self.save_account() {
+            return;
+        }
+        let settings = settings.clone();
+        self.start(ctx, move |home, log| {
+            let http = UreqHttp::default();
+            let gc = BoilerWritter::new("");
+            let mut done = 0;
+            let mut failed = 0;
+            for f in &files {
+                let r = import_file(
+                    &mut Ctx {
+                        dir: home,
+                        http: &http,
+                        gc: &gc,
+                        settings: &settings,
+                        analyze: true,
+                        max_codes: 0,
+                        pause: Duration::ZERO,
+                        log: &mut *log,
+                    },
+                    f,
+                );
+                match r {
+                    Ok(e) if e.status != Status::Failed => done += 1,
+                    _ => failed += 1,
+                }
+            }
+            let mut s = format!("Imported {done} demo(s).");
+            if failed > 0 {
+                s.push_str(&format!(" {failed} could not be read."));
+            }
+            Ok(s)
+        });
+    }
+
+    /// Start or stop watching the folder in the form.
+    pub fn set_watching(&mut self, on: bool) {
+        self.watching = on;
+        self.watcher = None;
+        self.next_poll = None;
+        if !on {
+            return;
+        }
+        let dir = self.account.watch_dir();
+        match FolderWatcher::new(&dir, false) {
+            Ok(w) => {
+                self.push_log(format!("Watching {}", dir.display()));
+                self.watcher = Some(w);
+                self.next_poll = Some(Instant::now());
+            }
+            Err(e) => {
+                self.watching = false;
+                self.message = Some((format!("{e:#}"), true));
+            }
+        }
+    }
+
+    /// Background bookkeeping, run every frame while the app is open
+    /// (whichever screen shows).
+    pub fn tick(&mut self, ctx: &egui::Context, settings: &Settings) {
+        if !self.loaded {
+            self.load();
+        }
+        if let Some(job) = &self.job {
+            let mut lines = Vec::new();
+            let mut done = None;
+            while let Ok(msg) = job.rx.try_recv() {
+                match msg {
+                    JobMsg::Log(l) => lines.push(l),
+                    JobMsg::Done(r) => done = Some(r),
+                }
+            }
+            for l in lines {
+                self.push_log(l);
+            }
+            if let Some(r) = done {
+                self.job = None;
+                self.message = Some(match r {
+                    Ok(s) => (s, false),
+                    Err(e) => (e, true),
+                });
+                // The check moves the last share code on.
+                if let Ok(a) = Account::load(&self.home) {
+                    self.account.last_share_code = a.last_share_code.clone();
+                    self.saved.last_share_code = a.last_share_code;
+                }
+                self.reload_library();
+            }
+        }
+        if let (Some(w), Some(at)) = (&mut self.watcher, self.next_poll)
+            && Instant::now() >= at
+        {
+            match w.poll() {
+                Ok(files) => self.queue.extend(files),
+                Err(e) => self.push_log(format!("{e:#}")),
+            }
+            self.next_poll = Some(Instant::now() + POLL_EVERY);
+        }
+        if self.watching {
+            ctx.request_repaint_after(POLL_EVERY);
+        }
+        if !self.queue.is_empty() && !self.busy() {
+            let files: Vec<PathBuf> = self.queue.drain(..).collect();
+            self.import(ctx, settings, files);
+        }
+    }
+
+    /// Draw the screen. Returns a demo to open in the highlights screen.
+    pub fn show(&mut self, ui: &mut egui::Ui, settings: &Settings) -> Option<PathBuf> {
+        egui::Panel::left("account")
+            .default_size(330.0)
+            .min_size(280.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::PANEL)
+                    .inner_margin(egui::Margin::same(14)),
+            )
+            .show(ui, |ui| {
+                ScrollArea::vertical()
+                    .id_salt("account_form")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.form(ui, settings));
+            });
+        let mut open = None;
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::same(12)),
+            )
+            .show(ui, |ui| open = self.list(ui, settings));
+        open
+    }
+
+    fn form(&mut self, ui: &mut egui::Ui, settings: &Settings) {
+        theme::section(ui, "Steam");
+        ui.label(
+            RichText::new(
+                "Valve keeps matchmaking and Premier demos for about a month. With these \
+                 filled in, the app finds your new matches and downloads them.",
+            )
+            .small()
+            .color(MUTED),
+        );
+        ui.add_space(4.0);
+        field(
+            ui,
+            "Steam Web API key",
+            &mut self.account.steam_api_key,
+            true,
+            "Make one at steamcommunity.com/dev/apikey (any domain name works).",
+        );
+        field(
+            ui,
+            "SteamID64",
+            &mut self.account.steamid,
+            false,
+            "17 digits starting with 7656119. Shown on your profile's account details.",
+        );
+        field(
+            ui,
+            "Match history auth code",
+            &mut self.account.auth_code,
+            true,
+            "Steam Support > CS2 > Manage my match history > create an authentication code.",
+        );
+        field(
+            ui,
+            "Last share code",
+            &mut self.account.last_share_code,
+            false,
+            "Share code of one of your recent matches (CSGO-xxxxx-...). The app moves it \
+             forward on its own.",
+        );
+        path_field(
+            ui,
+            "boiler-writter program",
+            &mut self.account.boiler_writter,
+            false,
+            "Download it from github.com/akiver/boiler-writter/releases. Steam has to be open \
+             and signed in while it runs.",
+        );
+
+        theme::section(ui, "Folders");
+        let demos_hint = format!("Empty: {}", self.account.demos_dir(&self.home).display());
+        path_field(
+            ui,
+            "Demos go to",
+            &mut self.account.demos_dir,
+            true,
+            &demos_hint,
+        );
+        let watch_hint = format!("Empty: {}", self.account.watch_dir().display());
+        path_field(
+            ui,
+            "Watched folder",
+            &mut self.account.watch_dir,
+            true,
+            &watch_hint,
+        );
+        let mut watching = self.watching;
+        if ui
+            .checkbox(&mut watching, "Pick up new demos from the watched folder")
+            .on_hover_text(
+                "For FACEIT: press Watch Demo in the match room and the download is \
+                 imported and analysed as soon as it finishes.",
+            )
+            .changed()
+        {
+            let _ = self.save_account();
+            self.set_watching(watching);
+        }
+        if ui
+            .add_enabled(
+                !self.busy(),
+                egui::Button::new("Import demos already there"),
+            )
+            .clicked()
+        {
+            let ctx = ui.ctx().clone();
+            match FolderWatcher::new(self.account.watch_dir(), true).and_then(|mut w| {
+                // Two looks: the first sees the files, the second hands them out.
+                w.poll()?;
+                w.poll()
+            }) {
+                Ok(files) if files.is_empty() => {
+                    self.message = Some(("No demos in the watched folder".into(), false));
+                }
+                Ok(files) => self.import(&ctx, settings, files),
+                Err(e) => self.message = Some((format!("{e:#}"), true)),
+            }
+        }
+
+        ui.add_space(10.0);
+        let dirty = self.account != self.saved;
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(dirty, egui::Button::new("Save"))
+                .on_disabled_hover_text("Nothing changed")
+                .clicked()
+                && self.save_account()
+            {
+                self.message = Some(("Saved".into(), false));
+            }
+            if dirty {
+                ui.label(RichText::new("Unsaved changes").small().color(ACCENT));
+            }
+        });
+        ui.label(
+            RichText::new(format!(
+                "Kept in {} on this PC only.",
+                Account::path(&self.home).display()
+            ))
+            .small()
+            .color(MUTED),
+        );
+    }
+
+    fn list(&mut self, ui: &mut egui::Ui, settings: &Settings) -> Option<PathBuf> {
+        let missing = self.account.missing_for_steam();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("My matches").size(18.0).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let check = egui::Button::new("Check for new matches")
+                    .fill(ACCENT.gamma_multiply(0.8))
+                    .min_size(egui::vec2(180.0, 30.0));
+                let enabled = missing.is_empty() && !self.busy();
+                let resp = ui.add_enabled(enabled, check);
+                let resp = if missing.is_empty() {
+                    resp.on_disabled_hover_text("Busy")
+                } else {
+                    resp.on_disabled_hover_text(format!("Fill in: {}", missing.join(", ")))
+                };
+                if resp.clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.check_steam(&ctx, settings);
+                }
+                if self.busy() {
+                    ui.spinner();
+                }
+            });
+        });
+
+        if !missing.is_empty() {
+            ui.label(
+                RichText::new(format!("Still needed for Steam: {}.", missing.join(", ")))
+                    .color(MUTED),
+            );
+        }
+        if let Some((text, err)) = &self.message {
+            ui.label(RichText::new(text).color(if *err { RED } else { GREEN }));
+        }
+        if self.busy()
+            && let Some(last) = self.log.back()
+        {
+            ui.label(RichText::new(last).color(MUTED));
+        }
+        ui.add_space(6.0);
+
+        if self.library.entries.is_empty() {
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("No matches yet").size(18.0));
+                ui.label(
+                    RichText::new(
+                        "Fill in the Steam details and press Check for new matches, or \
+                         switch on the watched folder and download a demo.",
+                    )
+                    .color(MUTED),
+                );
+            });
+            return None;
+        }
+
+        let mut open = None;
+        let entries: Vec<Entry> = self.library.newest_first().into_iter().cloned().collect();
+        ScrollArea::vertical()
+            .id_salt("library")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for e in &entries {
+                    if let Some(p) = entry_card(ui, e) {
+                        open = Some(p);
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+        open
+    }
+}
+
+fn field(ui: &mut egui::Ui, label: &str, value: &mut String, secret: bool, hint: &str) {
+    let l = ui.label(RichText::new(label).strong());
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .password(secret)
+            .desired_width(f32::INFINITY),
+    )
+    .labelled_by(l.id);
+    ui.label(RichText::new(hint).small().color(MUTED));
+    ui.add_space(4.0);
+}
+
+/// A path with a Browse button. `folder` picks a folder, else a file.
+fn path_field(ui: &mut egui::Ui, label: &str, value: &mut String, folder: bool, hint: &str) {
+    let l = ui.label(RichText::new(label).strong());
+    ui.horizontal(|ui| {
+        let browse = ui.button("Browse…");
+        ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY))
+            .labelled_by(l.id);
+        if browse.clicked() {
+            let picked = if folder {
+                rfd::FileDialog::new().set_title(label).pick_folder()
+            } else {
+                rfd::FileDialog::new().set_title(label).pick_file()
+            };
+            if let Some(p) = picked {
+                *value = p.display().to_string();
+            }
+        }
+    });
+    ui.label(RichText::new(hint).small().color(MUTED));
+    ui.add_space(4.0);
+}
+
+fn status_color(s: Status) -> egui::Color32 {
+    match s {
+        Status::Analyzed => GREEN,
+        Status::Downloaded | Status::Waiting => BLUE,
+        Status::Expired => MUTED,
+        Status::Failed => RED,
+    }
+}
+
+/// One library row. Returns the demo path when Open was pressed.
+fn entry_card(ui: &mut egui::Ui, e: &Entry) -> Option<PathBuf> {
+    let mut open = None;
+    egui::Frame::new()
+        .fill(CARD)
+        .corner_radius(8)
+        .inner_margin(10)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                match e.summary.as_ref().and_then(|s| s.best_score) {
+                    Some(score) => {
+                        theme::score_badge(ui, score, egui::vec2(48.0, 40.0), 19.0);
+                    }
+                    None => {
+                        ui.add_sized(
+                            [48.0, 40.0],
+                            egui::Label::new(RichText::new("·").size(19.0).color(MUTED)),
+                        );
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(e.title()).strong());
+                        theme::chip(ui, e.status.label(), status_color(e.status));
+                        let src = match e.source {
+                            Source::Valve => "Steam",
+                            Source::Folder => "folder",
+                        };
+                        theme::chip(ui, src, MUTED);
+                    });
+                    if let Some(s) = &e.summary {
+                        let who = s.player.as_deref().unwrap_or("everyone");
+                        ui.label(
+                            RichText::new(format!(
+                                "{} moments for {who}: {} clutches, {} multikills, {} peeks{}",
+                                s.moments,
+                                s.clutches,
+                                s.multikills,
+                                s.peeks,
+                                s.best_title
+                                    .as_ref()
+                                    .map(|t| format!(". Best: {t}"))
+                                    .unwrap_or_default()
+                            ))
+                            .color(MUTED),
+                        );
+                    }
+                    if !e.note.is_empty() && e.status != Status::Analyzed {
+                        let color = if e.status == Status::Failed {
+                            RED
+                        } else {
+                            MUTED
+                        };
+                        ui.label(RichText::new(&e.note).small().color(color));
+                    }
+                });
+                if let Some(demo) = &e.demo {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(demo.is_file(), egui::Button::new("Open"))
+                            .on_disabled_hover_text("The demo file is gone")
+                            .clicked()
+                        {
+                            open = Some(demo.clone());
+                        }
+                    });
+                }
+            });
+        });
+    open
+}

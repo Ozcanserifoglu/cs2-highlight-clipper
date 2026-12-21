@@ -4,7 +4,7 @@ use std::path::Path;
 
 use eframe::egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::*;
 
@@ -133,4 +133,85 @@ fn kind_filter_shows_only_clutches() {
     h.get_by_label("Peeks").click();
     h.run();
     assert!(h.state().moments.len() > clutches);
+}
+
+fn matches_app(home: &Path) -> ClipperApp {
+    ClipperApp {
+        matches: MatchesView::new(home.to_path_buf()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn matches_screen_asks_for_steam_details() {
+    let home = tempfile::tempdir().unwrap();
+    let mut h = harness(matches_app(home.path()));
+    h.run();
+    h.get_by_label("Get my matches from Steam").click();
+    h.run();
+    assert_eq!(h.state().view, View::Matches);
+    h.get_by_label("No matches yet");
+    h.get_by_label("Steam Web API key");
+    h.get_by_label("Match history auth code");
+    // Nothing filled in: the check cannot run.
+    assert!(
+        h.get_by_label("Check for new matches")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    // Text boxes in form order: API key, SteamID64, auth code, ...
+    fn steamid<'a>(h: &'a Harness<'static, ClipperApp>) -> egui_kittest::Node<'a> {
+        h.get_all_by(|n| n.role() == Role::TextInput || n.role() == Role::PasswordInput)
+            .nth(1)
+            .unwrap()
+    }
+    steamid(&h).focus();
+    h.run();
+    steamid(&h).type_text("76561198000000001");
+    h.run();
+    assert_eq!(h.state().matches.account.steamid, "76561198000000001");
+    h.get_by_label("Save").scroll_to_me();
+    h.run();
+    h.get_by_label("Save").click();
+    h.run();
+    let saved = cs2_clipper::fetch::Account::load(home.path()).unwrap();
+    assert_eq!(saved.steamid, "76561198000000001");
+}
+
+#[test]
+fn matches_screen_lists_the_library_and_opens_a_demo() {
+    use cs2_clipper::fetch::{Entry, Library, Source, Status, Summary};
+    let home = tempfile::tempdir().unwrap();
+    let demo = home.path().join("valve-1.dem");
+    std::fs::write(&demo, b"not parsed in this test").unwrap();
+    let mut lib = Library::default();
+    let mut e = Entry::new("CSGO-x".into(), Source::Valve, 1_766_275_200);
+    e.map = Some("de_inferno".into());
+    e.status = Status::Analyzed;
+    e.demo = Some(demo.clone());
+    e.summary = Some(Summary {
+        moments: 7,
+        clutches: 1,
+        best_score: Some(88.0),
+        best_title: Some("1v2 clutch".into()),
+        ..Default::default()
+    });
+    lib.add(e);
+    let mut waiting = Entry::new("CSGO-y".into(), Source::Valve, 1_766_275_100);
+    waiting.note = "Valve has no demo link for this match yet".into();
+    lib.add(waiting);
+    lib.save(home.path()).unwrap();
+
+    let mut app = matches_app(home.path());
+    app.view = View::Matches;
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label("de_inferno  ·  2025-12-21");
+    h.get_by_label("Valve has no demo link for this match yet");
+    h.get_by_label("Open").click();
+    h.run();
+    let s = h.state();
+    assert_eq!(s.view, View::Highlights);
+    assert!(s.loading.is_some() || s.status.is_some());
 }
