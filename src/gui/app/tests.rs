@@ -68,7 +68,10 @@ fn demo_lists_moments_and_shows_details() {
     let second = h.state().moments[1].attacker_name.clone();
     h.get_by_label(&format!("#2  {second}"));
 
-    // Copy puts the commands on the clipboard and says so.
+    // Copy puts the commands on the clipboard and says so. The plan sits
+    // below the kills, so scroll to it first.
+    h.get_all_by_label("Copy").next().unwrap().scroll_to_me();
+    h.run();
     h.get_all_by_label("Copy").next().unwrap().click();
     h.run();
     let (msg, err) = h.state().status.clone().unwrap();
@@ -101,4 +104,33 @@ fn player_filter_and_marking() {
     h.run();
     assert_eq!(h.state().player, None);
     assert!(h.state().marked.is_empty());
+}
+
+#[test]
+fn kind_filter_shows_only_clutches() {
+    let Some(path) = test_demo() else { return };
+    let mut app = ClipperApp::default();
+    app.open_blocking(&path).unwrap();
+    let clutches = app
+        .all_moments
+        .iter()
+        .filter(|m| m.has_kind(HighlightKind::Clutch))
+        .count();
+    assert!(clutches > 0);
+    let mut h = harness(app);
+    h.run();
+
+    h.get_by_label("Peeks").click();
+    h.run();
+    h.get_by_label("Multi-kills").click();
+    h.run();
+    let s = h.state();
+    assert_eq!(s.moments.len(), clutches);
+    assert!(s.moments.iter().all(|m| m.has_kind(HighlightKind::Clutch)));
+    // Ranks stay those of the full list.
+    assert!(s.moments.iter().any(|m| m.rank > clutches));
+
+    h.get_by_label("Peeks").click();
+    h.run();
+    assert!(h.state().moments.len() > clutches);
 }

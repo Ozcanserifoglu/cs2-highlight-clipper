@@ -16,6 +16,7 @@ pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0x9f, 0x43);
 pub const GREEN: Color32 = Color32::from_rgb(0x5f, 0xd3, 0x8d);
 pub const BLUE: Color32 = Color32::from_rgb(0x5a, 0xa9, 0xff);
 pub const RED: Color32 = Color32::from_rgb(0xff, 0x6b, 0x6b);
+pub const PURPLE: Color32 = Color32::from_rgb(0xc0, 0x8c, 0xff);
 
 pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
@@ -118,6 +119,17 @@ pub fn chip(ui: &mut Ui, text: &str, color: Color32) {
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().color(color));
         });
+}
+
+/// Badge colour for each highlight kind.
+pub fn kind_color(kind: cs2_clipper::detect::HighlightKind) -> Color32 {
+    use cs2_clipper::detect::HighlightKind as K;
+    match kind {
+        K::Clutch => PURPLE,
+        K::MultiKill => ACCENT,
+        K::Peek => GREEN,
+        K::Kill => MUTED,
+    }
 }
 
 pub fn tag_color(tag: &str) -> Color32 {

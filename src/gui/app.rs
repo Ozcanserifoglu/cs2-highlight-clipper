@@ -1,5 +1,5 @@
 //! The desktop app: open a demo, pick a player, look through the ranked
-//! peeks and export a recording plan.
+//! clutches, multi-kills and peeks and export a recording plan.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -9,12 +9,19 @@ use std::sync::mpsc::{Receiver, channel};
 use eframe::egui::{self, Align, Layout, RichText, ScrollArea, Sense, UiBuilder};
 
 use cs2_clipper::config::Settings;
-use cs2_clipper::detect::{KillAnalysis, Moment, PovRole, find_moments};
+use cs2_clipper::detect::{HighlightKind, KillAnalysis, Moment, PovRole, find_moments};
 use cs2_clipper::model::{PlayerInfo, Slot, Timeline};
 use cs2_clipper::parse;
 use cs2_clipper::plan::{ClipPlan, RecordingPlan, build_plan};
 
 use crate::theme::{self, ACCENT, CARD, GREEN, LINE, MUTED, RED};
+
+/// Kinds with their own filter switch, in the order shown.
+const FILTER_KINDS: [(HighlightKind, &str); 3] = [
+    (HighlightKind::Clutch, "Clutches"),
+    (HighlightKind::MultiKill, "Multi-kills"),
+    (HighlightKind::Peek, "Peeks"),
+];
 
 pub struct Demo {
     pub path: PathBuf,
@@ -36,6 +43,11 @@ pub struct ClipperApp {
     loading: Option<Loading>,
     pub player: Option<Slot>,
     pub include_non_peeks: bool,
+    /// Kinds switched off in the filter.
+    pub hidden_kinds: BTreeSet<HighlightKind>,
+    /// Everything found for the current player, before the kind filter.
+    pub all_moments: Vec<Moment>,
+    /// What the list shows.
     pub moments: Vec<Moment>,
     /// Index into `moments`.
     pub selected: Option<usize>,
@@ -107,9 +119,24 @@ impl ClipperApp {
         };
         let mut cfg = self.settings.detect.clone();
         cfg.include_non_peeks |= self.include_non_peeks;
-        self.moments = find_moments(&demo.tl, &cfg, self.player);
-        self.selected = (!self.moments.is_empty()).then_some(0);
+        self.all_moments = find_moments(&demo.tl, &cfg, self.player);
         self.marked.clear();
+        self.apply_kind_filter();
+    }
+
+    /// Rebuild the visible list from `all_moments`. A moment stays when any
+    /// of its kinds is switched on (a clutch with a peek in it shows under both).
+    pub fn apply_kind_filter(&mut self) {
+        let hidden = &self.hidden_kinds;
+        self.moments = self
+            .all_moments
+            .iter()
+            .filter(|m| m.kinds.iter().any(|k| !hidden.contains(k)))
+            .cloned()
+            .collect();
+        self.marked
+            .retain(|r| self.moments.iter().any(|m| m.rank == *r));
+        self.selected = (!self.moments.is_empty()).then_some(0);
     }
 
     fn poll_loading(&mut self) {
@@ -357,8 +384,8 @@ impl ClipperApp {
             ui.add_space(24.0);
             ui.label(
                 RichText::new(
-                    "The app ranks every gun kill by how the peek looked: movement, \
-                     reaction, crosshair placement and the finish.",
+                    "The app finds clutches, multi-kills and peeks, scores each one \
+                     from 0 to 100 and ranks them in one list.",
                 )
                 .small()
                 .color(MUTED),
@@ -391,15 +418,31 @@ impl ClipperApp {
             self.recompute();
         }
 
-        theme::section(ui, "Filter");
+        theme::section(ui, "Highlights");
+        let mut kinds_changed = false;
+        for (kind, label) in FILTER_KINDS {
+            let n = self.all_moments.iter().filter(|m| m.has_kind(kind)).count();
+            let mut on = !self.hidden_kinds.contains(&kind);
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut on, label).changed() {
+                    kinds_changed = true;
+                }
+                ui.label(RichText::new(n.to_string()).color(theme::kind_color(kind)));
+            });
+            if on {
+                self.hidden_kinds.remove(&kind);
+            } else {
+                self.hidden_kinds.insert(kind);
+            }
+        }
         if ui
-            .checkbox(
-                &mut self.include_non_peeks,
-                "Show kills that were not peeks",
-            )
+            .checkbox(&mut self.include_non_peeks, "Other kills")
+            .on_hover_text("Single kills that are not a clutch, a multi-kill or a peek")
             .changed()
         {
             self.recompute();
+        } else if kinds_changed {
+            self.apply_kind_filter();
         }
 
         theme::section(ui, "Demo path on the PC that runs CS2");
@@ -462,10 +505,9 @@ impl ClipperApp {
         if self.moments.is_empty() {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No peeks found").size(18.0));
+                ui.label(RichText::new("Nothing to show").size(18.0));
                 ui.label(
-                    RichText::new("Pick another player or show kills that were not peeks.")
-                        .color(MUTED),
+                    RichText::new("Pick another player or switch more highlights on.").color(MUTED),
                 );
             });
             return;
@@ -538,10 +580,32 @@ impl ClipperApp {
                         );
                     });
                 });
-                if m.kills.len() > 1 {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (text, color) in kind_chips(&m) {
+                        theme::chip(ui, &text, color);
+                    }
+                });
+                if let Some(c) = &m.clutch {
+                    let alone = tl.seconds(c.end_tick.saturating_sub(c.start_tick) as f32);
                     ui.label(
                         RichText::new(format!(
-                            "{} kills: best kill plus {:.0} points for each extra kill",
+                            "Last one alive against {} for {:.0} s, {} kill{}, round {}",
+                            c.opponents,
+                            alone,
+                            c.kills,
+                            if c.kills == 1 { "" } else { "s" },
+                            if c.won { "won" } else { "lost" }
+                        ))
+                        .color(MUTED),
+                    );
+                }
+                if m.has_kind(HighlightKind::MultiKill) {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} kills: the best kill plus up to {:.0} points for each extra one, \
+                             the full amount when they come fast",
                             m.kills.len(),
                             self.settings.detect.multikill_bonus
                         ))
@@ -561,6 +625,17 @@ impl ClipperApp {
                     ui.add_space(6.0);
                     ui.separator();
                     theme::section(ui, "Recording plan");
+                    let d = &self.settings.detect;
+                    ui.label(
+                        RichText::new(format!(
+                            "The victim's view is added for good shots only: a score of {:.0} \
+                             or more, or a {} kill.",
+                            d.victim_pov_min_score,
+                            d.victim_pov_tags.join(" / ")
+                        ))
+                        .small()
+                        .color(MUTED),
+                    );
                     if let Some(c) = recording_block(ui, &plan.load_console, clip) {
                         copy = Some(c);
                     }
@@ -629,8 +704,8 @@ fn moment_card(
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(format!("#{}", m.rank)).color(MUTED));
                                 ui.label(RichText::new(&m.attacker_name).strong());
-                                if m.kills.len() > 1 {
-                                    theme::chip(ui, &format!("{}k", m.kills.len()), ACCENT);
+                                for (text, color) in kind_chips(m) {
+                                    theme::chip(ui, &text, color);
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let mut on = marked;
@@ -651,14 +726,18 @@ fn moment_card(
                                 .iter()
                                 .map(|k| tl.player(k.victim).map_or("?", |p| p.name.as_str()))
                                 .collect();
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}  ·  {}",
-                                    m.kills[0].weapon,
-                                    victims.join(", ")
-                                ))
-                                .color(MUTED),
-                            );
+                            let mut weapons: Vec<&str> = Vec::new();
+                            for k in &m.kills {
+                                if !weapons.contains(&k.weapon.as_str()) {
+                                    weapons.push(&k.weapon);
+                                }
+                            }
+                            let line = if victims.is_empty() {
+                                "no kills".to_string()
+                            } else {
+                                format!("{}  ·  {}", weapons.join(", "), victims.join(", "))
+                            };
+                            ui.label(RichText::new(line).color(MUTED));
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 let mut tags: Vec<&str> = Vec::new();
@@ -680,6 +759,16 @@ fn moment_card(
         )
         .response;
     (resp.clicked() && !toggled, toggled)
+}
+
+/// Badges for a moment's kinds, worded like its title ("1v3 clutch", "2K", "peek").
+fn kind_chips(m: &Moment) -> Vec<(String, egui::Color32)> {
+    m.kinds
+        .iter()
+        .filter(|&&k| k != HighlightKind::Kill)
+        .zip(m.title.split(" · "))
+        .map(|(&k, text)| (text.to_string(), theme::kind_color(k)))
+        .collect()
 }
 
 fn kill_block(ui: &mut egui::Ui, tl: &Timeline, k: &KillAnalysis, settings: &Settings) {
