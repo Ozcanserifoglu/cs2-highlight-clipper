@@ -7,7 +7,6 @@ on:
     branches: [main]
     paths:
       - "site/**"
-      - "docs/screenshot.png"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
   # Build again after each release, so the download button names the new

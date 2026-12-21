@@ -12,11 +12,12 @@ if (!siteUrl.endsWith("/")) siteUrl += "/";
 const REPO = "Ozcanserifoglu/cs2-highlight-clipper";
 const SHOT_WIDTHS = [480, 760, 1180, 1360];
 
-// The screenshot is the one the README shows, so the two never drift apart.
-// Before each build it is written into public/shots/ (ignored by git) as AVIF
-// and WebP in a few widths, plus a PNG for browsers that take neither.
+// The site keeps its own app screenshot (screenshot/app.png), taken from the
+// public test demo with made-up player names, so no real player shows on the
+// page. Before each build it is written into public/shots/ (ignored by git) as
+// AVIF and WebP in a few widths, plus a PNG for browsers that take neither.
 async function writeScreenshots() {
-  const src = new URL("../docs/screenshot.png", import.meta.url).pathname;
+  const src = new URL("./screenshot/app.png", import.meta.url).pathname;
   const dir = new URL("./public/shots/", import.meta.url).pathname;
   mkdirSync(dir, { recursive: true });
   await Promise.all(
@@ -57,7 +58,7 @@ async function latestRelease() {
 function lastChange() {
   try {
     const root = new URL("..", import.meta.url).pathname;
-    return execFileSync("git", ["log", "-1", "--format=%cs", "--", "site", "docs/screenshot.png"], { cwd: root }).toString().trim();
+    return execFileSync("git", ["log", "-1", "--format=%cs", "--", "site"], { cwd: root }).toString().trim();
   } catch {
     return "";
   }
