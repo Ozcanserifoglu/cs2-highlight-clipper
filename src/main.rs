@@ -1,10 +1,17 @@
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
 use cs2_clipper::config::{Config, Settings};
 use cs2_clipper::detect::{HighlightKind, Moment, find_moments};
+use cs2_clipper::fetch::gc::{BoilerWritter, MatchLookup, SavedReply};
+use cs2_clipper::fetch::net::UreqHttp;
+use cs2_clipper::fetch::sync::{Ctx, check_steam, import_file};
+use cs2_clipper::fetch::watch::FolderWatcher;
+use cs2_clipper::fetch::{Account, Library, Status, app_dir};
 use cs2_clipper::model::Timeline;
 use cs2_clipper::plan::build_plan;
 use cs2_clipper::{download, parse, record};
@@ -19,8 +26,39 @@ struct Cli {
     /// Settings file (see `cs2clip config`).
     #[arg(long, global = true)]
     config: Option<PathBuf>,
+    /// Folder for account.toml, library.json and downloaded demos
+    /// (default: CS2CLIP_HOME, or the usual app data folder).
+    #[arg(long, global = true)]
+    home: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum AccountCmd {
+    /// Show what is set (secrets stay hidden).
+    Show,
+    /// Ask for each value in turn. Press Enter to keep the current one.
+    Set {
+        /// SteamID64 (17 digits).
+        #[arg(long)]
+        steamid: Option<String>,
+        /// Share code of one of your recent matches.
+        #[arg(long)]
+        last_code: Option<String>,
+        /// Path to the boiler-writter program.
+        #[arg(long)]
+        boiler_writter: Option<PathBuf>,
+        /// Where downloaded demos go.
+        #[arg(long)]
+        demos: Option<PathBuf>,
+        /// Folder to watch for demos.
+        #[arg(long)]
+        watch: Option<PathBuf>,
+        /// Do not ask anything; only apply the options given.
+        #[arg(long)]
+        no_prompt: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -91,6 +129,48 @@ enum Cmd {
     },
     /// Decode a match share code (CSGO-xxxxx-...).
     Sharecode { code: String },
+    /// Show or change the Steam details used to fetch your matches.
+    Account {
+        #[command(subcommand)]
+        action: Option<AccountCmd>,
+    },
+    /// Download and analyse your new Valve matchmaking and Premier demos.
+    /// Steam must be open and signed in on this PC.
+    Fetch {
+        /// Most new matches to look up in one run.
+        #[arg(long, default_value_t = 20)]
+        max: usize,
+        /// Download only, skip the analysis.
+        #[arg(long)]
+        no_analyze: bool,
+        /// Read the Game Coordinator reply from this file instead of running
+        /// boiler-writter (for debugging).
+        #[arg(long, hide = true)]
+        gc_file: Option<PathBuf>,
+    },
+    /// Watch a folder (Downloads by default) and import every demo that
+    /// lands there, e.g. FACEIT demos from the match room's Watch Demo button.
+    Watch {
+        /// Folder to watch (default: the one in account.toml, or Downloads).
+        dir: Option<PathBuf>,
+        /// Seconds between looks at the folder.
+        #[arg(long, default_value_t = 5)]
+        every: u64,
+        /// Also import demos that are already in the folder.
+        #[arg(long)]
+        existing: bool,
+        /// Also check Steam for new matches every this many minutes.
+        #[arg(long)]
+        steam_every: Option<u64>,
+        /// Import only, skip the analysis.
+        #[arg(long)]
+        no_analyze: bool,
+        /// Look once and quit.
+        #[arg(long)]
+        once: bool,
+    },
+    /// List the matches fetched or imported so far.
+    Library,
     /// Print the default settings as TOML.
     Config,
 }
@@ -211,8 +291,283 @@ fn main() -> Result<()> {
             );
         }
         Cmd::Config => print!("{}", file_cfg.to_toml()),
+        Cmd::Account { action } => {
+            let home = cli.home.unwrap_or_else(app_dir);
+            match action.unwrap_or(AccountCmd::Show) {
+                AccountCmd::Show => show_account(&home)?,
+                AccountCmd::Set {
+                    steamid,
+                    last_code,
+                    boiler_writter,
+                    demos,
+                    watch,
+                    no_prompt,
+                } => {
+                    let mut a = Account::load(&home)?;
+                    let path_text = |p: PathBuf| p.display().to_string();
+                    if let Some(v) = steamid {
+                        a.steamid = v;
+                    }
+                    if let Some(v) = last_code {
+                        a.last_share_code = v;
+                    }
+                    if let Some(v) = boiler_writter {
+                        a.boiler_writter = path_text(v);
+                    }
+                    if let Some(v) = demos {
+                        a.demos_dir = path_text(v);
+                    }
+                    if let Some(v) = watch {
+                        a.watch_dir = path_text(v);
+                    }
+                    if !no_prompt {
+                        prompt_account(&mut a)?;
+                    }
+                    a.save(&home)?;
+                    println!("saved {}", Account::path(&home).display());
+                    show_account(&home)?;
+                }
+            }
+        }
+        Cmd::Fetch {
+            max,
+            no_analyze,
+            gc_file,
+        } => {
+            let home = cli.home.unwrap_or_else(app_dir);
+            let account = Account::load(&home)?;
+            let gc: Box<dyn MatchLookup> = match gc_file {
+                Some(f) => Box::new(SavedReply(f)),
+                None => Box::new(BoilerWritter::new(&account.boiler_writter)),
+            };
+            let report = steam_once(&home, &file_cfg, gc.as_ref(), max, !no_analyze)?;
+            if report.problem.is_some() {
+                std::process::exit(2);
+            }
+        }
+        Cmd::Watch {
+            dir,
+            every,
+            existing,
+            steam_every,
+            no_analyze,
+            once,
+        } => {
+            let home = cli.home.unwrap_or_else(app_dir);
+            watch(
+                &home,
+                &file_cfg,
+                dir,
+                Duration::from_secs(every.max(1)),
+                existing,
+                steam_every.map(|m| Duration::from_secs(m.max(1) * 60)),
+                !no_analyze,
+                once,
+            )?;
+        }
+        Cmd::Library => {
+            let home = cli.home.unwrap_or_else(app_dir);
+            print_library(&Library::load(&home)?);
+        }
     }
     Ok(())
+}
+
+fn log_line(line: &str) {
+    println!("{line}");
+}
+
+fn steam_once(
+    home: &Path,
+    settings: &Settings,
+    gc: &dyn MatchLookup,
+    max: usize,
+    analyze: bool,
+) -> Result<cs2_clipper::fetch::Report> {
+    let http = UreqHttp::default();
+    let mut log = log_line;
+    check_steam(&mut Ctx {
+        dir: home,
+        http: &http,
+        gc,
+        settings,
+        analyze,
+        max_codes: max,
+        pause: Duration::from_millis(1500),
+        log: &mut log,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn watch(
+    home: &Path,
+    settings: &Settings,
+    dir: Option<PathBuf>,
+    every: Duration,
+    existing: bool,
+    steam_every: Option<Duration>,
+    analyze: bool,
+    once: bool,
+) -> Result<()> {
+    let account = Account::load(home)?;
+    let dir = dir.unwrap_or_else(|| account.watch_dir());
+    let mut watcher = FolderWatcher::new(&dir, existing)?;
+    let http = UreqHttp::default();
+    let gc = BoilerWritter::new(&account.boiler_writter);
+    println!(
+        "watching {} for demos{}. Ctrl+C stops.",
+        dir.display(),
+        if steam_every.is_some() {
+            " and Steam for new matches"
+        } else {
+            ""
+        }
+    );
+    let mut next_steam = Instant::now();
+    loop {
+        if let Some(gap) = steam_every
+            && Instant::now() >= next_steam
+        {
+            if let Err(e) = steam_once(home, settings, &gc, 20, analyze) {
+                eprintln!("Steam check failed: {e:#}");
+            }
+            next_steam = Instant::now() + gap;
+        }
+        // Two looks, a moment apart, so a file has to stop growing first.
+        for _ in 0..2 {
+            for path in watcher.poll()? {
+                let mut log = log_line;
+                let mut ctx = Ctx {
+                    dir: home,
+                    http: &http,
+                    gc: &gc,
+                    settings,
+                    analyze,
+                    max_codes: 20,
+                    pause: Duration::ZERO,
+                    log: &mut log,
+                };
+                if let Err(e) = import_file(&mut ctx, &path) {
+                    eprintln!("{}: {e:#}", path.display());
+                }
+            }
+            if once {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+        if once {
+            return Ok(());
+        }
+        std::thread::sleep(every);
+    }
+}
+
+fn show_account(home: &Path) -> Result<()> {
+    let a = Account::load(home)?;
+    let set = |s: &str| if s.is_empty() { "not set" } else { "set" };
+    let or_none = |s: &str| {
+        if s.is_empty() {
+            "not set".to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    println!("account file       {}", Account::path(home).display());
+    println!("Steam Web API key  {}", set(&a.steam_api_key));
+    println!("SteamID64          {}", or_none(&a.steamid));
+    println!("auth code          {}", set(&a.auth_code));
+    println!("last share code    {}", or_none(&a.last_share_code));
+    println!("boiler-writter     {}", or_none(&a.boiler_writter));
+    println!("demos folder       {}", a.demos_dir(home).display());
+    println!("watched folder     {}", a.watch_dir().display());
+    let missing = a.missing_for_steam();
+    if !missing.is_empty() {
+        println!("\nstill needed for `cs2clip fetch`: {}", missing.join(", "));
+    }
+    Ok(())
+}
+
+/// Ask for each value. Secrets are read without echo.
+fn prompt_account(a: &mut Account) -> Result<()> {
+    fn ask(label: &str, current: &str) -> Result<Option<String>> {
+        if current.is_empty() {
+            print!("{label}: ");
+        } else {
+            print!("{label} [{current}]: ");
+        }
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        let v = line.trim();
+        Ok((!v.is_empty()).then(|| v.to_string()))
+    }
+    fn ask_secret(label: &str, current: &str) -> Result<Option<String>> {
+        let hint = if current.is_empty() {
+            ""
+        } else {
+            " [set, Enter keeps it]"
+        };
+        let v = rpassword::prompt_password(format!("{label}{hint}: "))
+            .context("reading from the terminal")?;
+        let v = v.trim();
+        Ok((!v.is_empty()).then(|| v.to_string()))
+    }
+    println!("Press Enter to keep a value. Secrets are not shown while you type.");
+    if let Some(v) = ask_secret(
+        "Steam Web API key (steamcommunity.com/dev/apikey)",
+        &a.steam_api_key,
+    )? {
+        a.steam_api_key = v;
+    }
+    if let Some(v) = ask("SteamID64", &a.steamid)? {
+        a.steamid = v;
+    }
+    if let Some(v) = ask_secret("Match history auth code", &a.auth_code)? {
+        a.auth_code = v;
+    }
+    if let Some(v) = ask("Share code of a recent match", &a.last_share_code)? {
+        a.last_share_code = v;
+    }
+    if let Some(v) = ask("Path to boiler-writter", &a.boiler_writter)? {
+        a.boiler_writter = v;
+    }
+    if !a.steamid.is_empty() {
+        a.steamid64()?;
+    }
+    if !a.last_share_code.is_empty() {
+        download::decode_share_code(&a.last_share_code)?;
+    }
+    Ok(())
+}
+
+fn print_library(lib: &Library) {
+    if lib.entries.is_empty() {
+        println!("nothing yet: run `cs2clip fetch` or `cs2clip watch`");
+        return;
+    }
+    for e in lib.newest_first() {
+        let best = e
+            .summary
+            .as_ref()
+            .and_then(|s| {
+                s.best_score.map(|b| {
+                    format!(
+                        "{} moments, best {:.0} ({})",
+                        s.moments,
+                        b,
+                        s.best_title.as_deref().unwrap_or("")
+                    )
+                })
+            })
+            .unwrap_or_default();
+        println!("{:<11} {:<32} {}", e.status.label(), e.title(), best);
+        if let Some(d) = &e.demo {
+            println!("            {}", d.display());
+        }
+        if !e.note.is_empty() && e.status != Status::Analyzed {
+            println!("            {}", e.note);
+        }
+    }
 }
 
 fn parse_kind(s: &str) -> Result<HighlightKind, String> {
