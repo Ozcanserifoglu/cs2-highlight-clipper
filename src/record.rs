@@ -1,17 +1,18 @@
-//! Driving CS2 to record clips. Draft: sends console commands over CS2's
-//! network console. Start CS2 with the launch option `-netconport 2121`
-//! (TODO: confirm CS2 still honours this) and run `cs2clip record`.
-//!
-//! OBS control (obs-websocket) is not written yet; for now the tool tells
-//! you when to start and stop recording, or you bind OBS hotkeys.
+//! Driving CS2 and OBS to record clips. Console commands go over CS2's
+//! network console: start CS2 with the launch option `-netconport 2121` and
+//! run `cs2clip record`. OBS starts and stops through obs-websocket; without
+//! it the tool prints when to press your own record hotkey.
 
 use std::io::Write;
 use std::net::TcpStream;
+use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 
+use crate::finish::{RecordedClip, RecordedPov};
+use crate::obs::Obs;
 use crate::plan::RecordingPlan;
 
 pub trait Console {
@@ -50,6 +51,40 @@ impl Console for Netcon {
     }
 }
 
+/// Starts and stops the video recording around each POV.
+pub trait Recorder {
+    fn start(&mut self, file: &str) -> Result<()>;
+    /// Stop, and say where the recording went when the recorder knows.
+    fn stop(&mut self) -> Result<Option<PathBuf>>;
+}
+
+/// No recorder: tells you when to press your own record hotkey.
+pub struct Manual;
+
+impl Recorder for Manual {
+    fn start(&mut self, file: &str) -> Result<()> {
+        println!("# START recording -> {file}");
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<Option<PathBuf>> {
+        println!("# STOP recording");
+        Ok(None)
+    }
+}
+
+/// OBS through obs-websocket.
+pub struct ObsRecorder(pub Obs);
+
+impl Recorder for ObsRecorder {
+    fn start(&mut self, file: &str) -> Result<()> {
+        println!("# recording {file}");
+        self.0.start_record()
+    }
+    fn stop(&mut self) -> Result<Option<PathBuf>> {
+        self.0.stop_record().map(Some)
+    }
+}
+
 pub struct RecordOptions {
     /// Seconds to wait after `playdemo` for the map to load.
     pub load_wait_s: f32,
@@ -59,10 +94,18 @@ pub struct RecordOptions {
     pub ranks: Vec<usize>,
     /// Whether to actually sleep between steps (false for dry runs).
     pub real_time: bool,
+    /// Move each recording here under the plan's file name.
+    pub out_dir: Option<PathBuf>,
 }
 
-/// Walk the plan and send console commands for each POV.
-pub fn run(plan: &RecordingPlan, console: &mut dyn Console, opts: &RecordOptions) -> Result<()> {
+/// Walk the plan: send console commands for each POV and record it. Returns
+/// what was recorded, ready for [`crate::finish`].
+pub fn run(
+    plan: &RecordingPlan,
+    console: &mut dyn Console,
+    recorder: &mut dyn Recorder,
+    opts: &RecordOptions,
+) -> Result<Vec<RecordedClip>> {
     let wait = |s: f32| {
         if opts.real_time && s > 0.0 {
             sleep(Duration::from_secs_f32(s));
@@ -72,6 +115,7 @@ pub fn run(plan: &RecordingPlan, console: &mut dyn Console, opts: &RecordOptions
         console.send(line)?;
     }
     wait(opts.load_wait_s);
+    let mut done = Vec::new();
     for clip in plan
         .clips
         .iter()
@@ -81,13 +125,14 @@ pub fn run(plan: &RecordingPlan, console: &mut dyn Console, opts: &RecordOptions
             "# clip {} ({}), score {}",
             clip.id, clip.summary, clip.score
         );
+        let mut povs = Vec::new();
         for pov in &clip.povs {
             let (play_at, after) = split_console(&pov.console);
             for line in play_at {
                 console.send(line)?;
             }
             wait(opts.seek_wait_s);
-            println!("# START recording -> {}", pov.file);
+            recorder.start(&pov.file)?;
             for line in after.iter().take(1) {
                 console.send(line)?;
             }
@@ -95,9 +140,81 @@ pub fn run(plan: &RecordingPlan, console: &mut dyn Console, opts: &RecordOptions
             for line in after.iter().skip(1) {
                 console.send(line)?;
             }
-            println!("# STOP recording ({:.1} s)", pov.seconds);
+            let raw = recorder.stop()?;
+            let file = match (raw, &opts.out_dir) {
+                (Some(raw), Some(dir)) => {
+                    if opts.real_time {
+                        wait_until_written(&raw);
+                    }
+                    let name = named_like(&pov.file, &raw);
+                    move_file(&raw, &dir.join(&name))?;
+                    name
+                }
+                (Some(raw), None) => raw.to_string_lossy().into_owned(),
+                (None, _) => pov.file.clone(),
+            };
+            povs.push(RecordedPov {
+                role: pov.role,
+                name: pov.name.clone(),
+                file,
+                goto_tick: pov.goto_tick,
+                has_audio: false,
+            });
         }
+        done.push(RecordedClip {
+            id: clip.id.clone(),
+            score: clip.score,
+            attacker: clip.attacker.clone(),
+            title: if clip.title.is_empty() {
+                clip.summary.clone()
+            } else {
+                clip.title.clone()
+            },
+            tick_rate: plan.tick_rate,
+            povs,
+        });
     }
+    Ok(done)
+}
+
+/// The plan's file name with the extension OBS used (mkv, mp4, mov...).
+fn named_like(planned: &str, raw: &Path) -> String {
+    let stem = Path::new(planned)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| planned.to_string());
+    match raw.extension() {
+        Some(ext) => format!("{stem}.{}", ext.to_string_lossy()),
+        None => stem,
+    }
+}
+
+/// OBS can answer before the file is closed. Wait until its size stops
+/// changing, for up to ten seconds.
+fn wait_until_written(path: &Path) {
+    let size = || std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let mut last = size();
+    for _ in 0..20 {
+        sleep(Duration::from_millis(500));
+        let now = size();
+        if now > 0 && now == last {
+            return;
+        }
+        last = now;
+    }
+}
+
+fn move_file(from: &Path, to: &Path) -> Result<()> {
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    // Another drive: copy, then remove.
+    std::fs::copy(from, to)
+        .with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
+    let _ = std::fs::remove_file(from);
     Ok(())
 }
 
@@ -122,5 +239,95 @@ mod tests {
         let (a, b) = split_console(&l);
         assert_eq!(a.len(), 2);
         assert_eq!(b[0], "demo_resume");
+    }
+
+    #[test]
+    fn keeps_obs_extension() {
+        assert_eq!(
+            named_like(
+                "01_r3_a_killer_a.mp4",
+                Path::new("/v/2026-12-21 20-01-02.mkv")
+            ),
+            "01_r3_a_killer_a.mkv"
+        );
+    }
+
+    struct Log(Vec<String>);
+    impl Console for Log {
+        fn send(&mut self, line: &str) -> Result<()> {
+            self.0.push(line.to_string());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn records_each_pov_with_obs_and_names_the_files() {
+        use crate::detect::PovRole;
+        use crate::plan::{ClipPlan, PovRecording};
+        let raw = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let fake = crate::obs::fake::start(None, raw.path().to_path_buf());
+        let pov = |role, name: &str, tick| PovRecording {
+            file: format!("01_r2_ann_500_{name}.mp4"),
+            role,
+            name: name.into(),
+            steamid: 1,
+            goto_tick: tick,
+            start_tick: tick + 64,
+            end_tick: tick + 320,
+            seconds: 0.1,
+            console: vec![
+                "demo_pause".into(),
+                format!("demo_gototick {tick}"),
+                "demo_resume".into(),
+                "demo_pause".into(),
+            ],
+        };
+        let plan = RecordingPlan {
+            demo: "C:/demos/a.dem".into(),
+            map: "de_mirage".into(),
+            tick_rate: 64.0,
+            load_console: vec!["playdemo a".into()],
+            clips: vec![ClipPlan {
+                id: "01_r2_ann_500".into(),
+                rank: 1,
+                score: 91.0,
+                round: Some(2),
+                attacker: "ann".into(),
+                kinds: vec![],
+                title: "3K · peek".into(),
+                summary: "ann: 3K · peek".into(),
+                povs: vec![
+                    pov(PovRole::Killer, "ann", 400),
+                    pov(PovRole::Victim, "ben", 460),
+                ],
+                ffmpeg_side_by_side: None,
+                ffmpeg_sequence: String::new(),
+            }],
+        };
+        let mut con = Log(Vec::new());
+        let mut rec = ObsRecorder(Obs::connect(&fake.addr, None).unwrap());
+        let opts = RecordOptions {
+            load_wait_s: 0.0,
+            seek_wait_s: 0.0,
+            ranks: vec![],
+            real_time: false,
+            out_dir: Some(out.path().to_path_buf()),
+        };
+        let clips = run(&plan, &mut con, &mut rec, &opts).unwrap();
+        assert_eq!(clips.len(), 1);
+        let files: Vec<&str> = clips[0].povs.iter().map(|p| p.file.as_str()).collect();
+        assert_eq!(files, ["01_r2_ann_500_ann.mkv", "01_r2_ann_500_ben.mkv"]);
+        for f in files {
+            assert!(out.path().join(f).exists());
+        }
+        assert_eq!(clips[0].title, "3K · peek");
+        assert_eq!(clips[0].povs[1].goto_tick, 460);
+        assert_eq!(
+            *fake.log.lock().unwrap(),
+            ["StartRecord", "StopRecord", "StartRecord", "StopRecord"]
+        );
+        assert_eq!(con.0[0], "playdemo a");
+        assert_eq!(con.0.iter().filter(|l| *l == "demo_resume").count(), 2);
     }
 }

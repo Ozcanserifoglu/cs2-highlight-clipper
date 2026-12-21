@@ -68,6 +68,9 @@ pub struct ClipPlan {
     /// What makes the moment a highlight, strongest first.
     #[serde(default)]
     pub kinds: Vec<HighlightKind>,
+    /// The moment's title, e.g. "1v3 clutch · 3K".
+    #[serde(default)]
+    pub title: String,
     pub summary: String,
     pub povs: Vec<PovRecording>,
     /// Killer and first victim side by side (only when a victim POV is planned).
@@ -189,6 +192,7 @@ fn clip_plan(tl: &Timeline, m: &Moment, t: &RecordTemplates) -> ClipPlan {
         round: m.round,
         attacker: m.attacker_name.clone(),
         kinds: m.kinds.clone(),
+        title: m.title.clone(),
         summary,
         povs,
         ffmpeg_side_by_side,

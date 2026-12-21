@@ -79,3 +79,48 @@ fn mirage_test_demo() {
             .any(|c| c.starts_with("demo_gototick"))
     );
 }
+
+/// From an analysed library to a montage plan, on two copies of the demo.
+#[test]
+fn best_across_matches() {
+    use cs2_clipper::best;
+    use cs2_clipper::config::Settings;
+    use cs2_clipper::fetch::sync::analyze_demo;
+    use cs2_clipper::fetch::{Entry, Library, Source, Status};
+
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join(DEMO);
+    if !src.exists() {
+        eprintln!("skipping: {DEMO} not found (run scripts/fetch-test-demo.sh)");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let settings = Settings::default();
+    let mut lib = Library::default();
+    for (i, name) in ["one.dem", "two.dem"].iter().enumerate() {
+        let demo = dir.path().join(name);
+        std::fs::copy(&src, &demo).unwrap();
+        let a = analyze_demo(&demo, Some("NIGHTSOUL"), &settings).unwrap();
+        let mut e = Entry::new(name.to_string(), Source::Folder, 100 + i as u64);
+        e.status = Status::Analyzed;
+        e.demo = Some(demo);
+        e.summary = Some(a.summary);
+        lib.add(e);
+    }
+    let (all, skipped) = best::collect(&lib);
+    assert!(skipped.is_empty());
+    assert!(all.iter().all(|c| c.moment.attacker_name == "NIGHTSOUL"));
+    let picks = best::pick(&all, 4, None, &[]);
+    assert_eq!(picks.len(), 4);
+    let m = best::montage(&picks, &settings).unwrap();
+    assert_eq!(m.plans.len(), 2);
+    let ids: Vec<&str> = m
+        .plans
+        .iter()
+        .flat_map(|p| p.clips.iter().map(|c| c.id.as_str()))
+        .collect();
+    assert_eq!(ids.len(), 4);
+    let mut unique = ids.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), 4, "{ids:?}");
+}

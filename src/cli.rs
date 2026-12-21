@@ -15,10 +15,12 @@ use cs2_clipper::fetch::net::UreqHttp;
 use cs2_clipper::fetch::steamgc::{InAppGc, lookup_in_this_process};
 use cs2_clipper::fetch::sync::{Ctx, check_steam, import_file};
 use cs2_clipper::fetch::watch::FolderWatcher;
-use cs2_clipper::fetch::{Account, Library, Status, app_dir};
+use cs2_clipper::fetch::{Account, Library, Status, app_dir, date, now_secs};
+use cs2_clipper::finish::{Recorded, finish_all};
 use cs2_clipper::model::Timeline;
+use cs2_clipper::obs::Obs;
 use cs2_clipper::plan::build_plan;
-use cs2_clipper::{download, parse, record, update};
+use cs2_clipper::{best, download, parse, record, update};
 
 #[derive(Parser)]
 #[command(
@@ -102,14 +104,33 @@ enum Cmd {
         #[arg(short, long, default_value = "plan.json")]
         out: PathBuf,
     },
-    /// Send a plan's console commands to CS2 (draft; prints them with --dry-run).
+    /// Record a plan (or a montage from `best`): CS2 plays each moment while
+    /// OBS records it, then ffmpeg makes the finished videos.
     Record {
         plan: PathBuf,
         /// CS2 network console address (start CS2 with -netconport 2121).
         #[arg(long, default_value = "127.0.0.1:2121")]
         netcon: String,
+        /// Print the console commands instead of sending them.
         #[arg(long)]
         dry_run: bool,
+        /// Start and stop OBS through obs-websocket. Without it the tool
+        /// prints when to press your own record hotkey.
+        #[arg(long)]
+        obs: bool,
+        /// OBS WebSocket address (default: [obs] address in clipper.toml, or 127.0.0.1:4455).
+        #[arg(long)]
+        obs_address: Option<String>,
+        /// OBS WebSocket password (or set CS2CLIP_OBS_PASSWORD).
+        #[arg(long, env = "CS2CLIP_OBS_PASSWORD", hide_env_values = true)]
+        obs_password: Option<String>,
+        /// Folder for the recordings and finished videos (default: a clips
+        /// folder next to the plan).
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Only record; run `cs2clip finish` later.
+        #[arg(long)]
+        no_finish: bool,
         /// Only these clip ranks, e.g. --rank 1 --rank 3.
         #[arg(long)]
         rank: Vec<usize>,
@@ -117,6 +138,27 @@ enum Cmd {
         load_wait: f32,
         #[arg(long, default_value_t = 2.0)]
         seek_wait: f32,
+    },
+    /// Make the finished videos (full, side by side, vertical, montage) from
+    /// recordings in a folder written by `record`.
+    Finish {
+        /// The folder with recorded.json.
+        dir: PathBuf,
+    },
+    /// Your best moments across every analysed match, marked when they beat
+    /// your usual level, and a montage plan for them.
+    Best {
+        #[arg(short = 'n', long, default_value_t = 10)]
+        top: usize,
+        /// Only matches from the last this many days.
+        #[arg(long)]
+        days: Option<u64>,
+        /// Only these kinds: clutch, multikill, peek, kill (comma separated).
+        #[arg(short, long, value_delimiter = ',', value_parser = parse_kind)]
+        kind: Vec<HighlightKind>,
+        /// Write a montage plan for `cs2clip record`.
+        #[arg(short, long)]
+        out: Option<PathBuf>,
     },
     /// Dump the parsed tick data as JSON, to debug the parser or compare it with other tools.
     Dump {
@@ -280,23 +322,121 @@ pub fn run() -> Result<ExitCode> {
             plan,
             netcon,
             dry_run,
+            obs,
+            obs_address,
+            obs_password,
+            out,
+            no_finish,
             rank,
             load_wait,
             seek_wait,
         } => {
-            let plan: cs2_clipper::plan::RecordingPlanFile =
-                serde_json::from_str(&std::fs::read_to_string(&plan)?)?;
+            let (plans, montage) = best::load_plans(&plan)?;
+            let out = out.unwrap_or_else(|| {
+                plan.parent()
+                    .map(|p| p.join("clips"))
+                    .unwrap_or_else(|| PathBuf::from("clips"))
+            });
             let opts = record::RecordOptions {
                 load_wait_s: load_wait,
                 seek_wait_s: seek_wait,
                 ranks: rank,
                 real_time: !dry_run,
+                out_dir: Some(out.clone()),
             };
-            if dry_run {
-                record::run(&plan, &mut record::DryRun, &opts)?;
+            let mut recorder: Box<dyn record::Recorder> = if obs && !dry_run {
+                let addr = obs_address.unwrap_or_else(|| file_cfg.obs.address.clone());
+                let pw = obs_password.unwrap_or_else(|| file_cfg.obs.password.clone());
+                let mut o = Obs::connect(&addr, Some(&pw))?;
+                println!("connected to OBS {}", o.version()?);
+                Box::new(record::ObsRecorder(o))
             } else {
-                let mut con = record::Netcon::connect(&netcon)?;
-                record::run(&plan, &mut con, &opts)?;
+                Box::new(record::Manual)
+            };
+            let mut con: Box<dyn record::Console> = if dry_run {
+                Box::new(record::DryRun)
+            } else {
+                Box::new(record::Netcon::connect(&netcon)?)
+            };
+            let mut clips = Vec::new();
+            for p in &plans {
+                clips.extend(record::run(p, con.as_mut(), recorder.as_mut(), &opts)?);
+            }
+            if dry_run {
+                return Ok(ExitCode::SUCCESS);
+            }
+            Recorded { clips, montage }.save(&out)?;
+            if obs && !no_finish {
+                finish_folder(&out, &file_cfg)?;
+            } else {
+                println!(
+                    "save each recording in {} under the name printed above, then run: cs2clip finish \"{}\"",
+                    out.display(),
+                    out.display()
+                );
+            }
+        }
+        Cmd::Finish { dir } => finish_folder(&dir, &file_cfg)?,
+        Cmd::Best {
+            top,
+            days,
+            kind,
+            out,
+        } => {
+            let home = cli.home.clone().unwrap_or_else(app_dir);
+            let lib = Library::load(&home)?;
+            let (all, skipped) = best::collect(&lib);
+            for s in &skipped {
+                eprintln!("skipped {s}: its moments file is missing or unreadable");
+            }
+            if all.is_empty() {
+                bail!(
+                    "no analysed matches in {}. Fetch or import some first (cs2clip fetch, cs2clip watch)",
+                    home.display()
+                );
+            }
+            let scores: Vec<f32> = all.iter().map(|c| c.moment.score).collect();
+            let usual = best::usual_level(&scores);
+            let since = days.map(|d| now_secs().saturating_sub(d * 86_400));
+            let picks = best::pick(&all, top, since, &kind);
+            match usual {
+                Some(u) => println!(
+                    "{} moments in {} matches; your usual level is {:.0} (better than 3 in 4 of your moments)\n",
+                    all.len(),
+                    lib.entries.len(),
+                    u
+                ),
+                None => println!(
+                    "{} moments so far; analyse a few more matches to see your usual level\n",
+                    all.len()
+                ),
+            }
+            for (i, c) in picks.iter().enumerate() {
+                let above = usual.is_some_and(|u| c.moment.score > u);
+                println!(
+                    "#{:<2} {:>5.1}{} {:<36} {:<12} round {:<2} {}",
+                    i + 1,
+                    c.moment.score,
+                    if above { " +" } else { "  " },
+                    c.moment.title,
+                    c.map,
+                    c.moment.round.unwrap_or(0),
+                    date(c.when)
+                );
+            }
+            if usual.is_some() {
+                println!("\n+ above {whose} usual level");
+            }
+            if let Some(out) = out {
+                let m = best::montage(&picks, &file_cfg)?;
+                std::fs::write(&out, serde_json::to_string_pretty(&m)?)?;
+                println!(
+                    "\nwrote a montage of {} clips from {} demos to {}. Record it with: cs2clip record {} --obs",
+                    picks.len(),
+                    m.plans.len(),
+                    out.display(),
+                    out.display()
+                );
             }
         }
         Cmd::Dump {
@@ -439,6 +579,16 @@ fn self_update(check_only: bool) -> Result<ExitCode> {
         update::Check::Failed(e) => bail!("checking for updates failed: {e}"),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn finish_folder(dir: &Path, settings: &Settings) -> Result<()> {
+    let made = finish_all(dir, &settings.finish, &mut |l| println!("{l}"))?;
+    if made.is_empty() {
+        println!("nothing to finish in {}", dir.display());
+    } else {
+        println!("made {} videos in {}", made.len(), dir.display());
+    }
+    Ok(())
 }
 
 fn log_line(line: &str) {
