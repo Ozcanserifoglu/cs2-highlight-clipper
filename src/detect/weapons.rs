@@ -5,7 +5,8 @@
 pub fn max_speed(weapon: &str) -> f32 {
     match strip(weapon) {
         "knife" | "knife_t" | "bayonet" => 250.0,
-        "glock" | "hkp2000" | "usp_silencer" | "p250" | "fiveseven" | "tec9" | "cz75a" | "elite" => 240.0,
+        "glock" | "hkp2000" | "usp_silencer" | "p250" | "fiveseven" | "tec9" | "cz75a"
+        | "elite" => 240.0,
         "deagle" | "revolver" => 230.0,
         "mac10" | "mp9" | "bizon" | "mp5sd" => 240.0,
         "mp7" | "ump45" | "p90" => 230.0,
@@ -27,7 +28,18 @@ pub fn is_gun(weapon: &str) -> bool {
     !(w.starts_with("knife")
         || w == "bayonet"
         || w.contains("grenade")
-        || matches!(w, "inferno" | "molotov" | "incgrenade" | "flashbang" | "decoy" | "taser" | "world" | "planted_c4" | "")
+        || matches!(
+            w,
+            "inferno"
+                | "molotov"
+                | "incgrenade"
+                | "flashbang"
+                | "decoy"
+                | "taser"
+                | "world"
+                | "planted_c4"
+                | ""
+        )
         || w.starts_with("prop_"))
 }
 

@@ -53,7 +53,12 @@ pub struct Weights {
 
 impl Default for Weights {
     fn default() -> Self {
-        Weights { movement: 0.35, reaction: 0.25, aim: 0.20, finish: 0.20 }
+        Weights {
+            movement: 0.35,
+            reaction: 0.25,
+            aim: 0.20,
+            finish: 0.20,
+        }
     }
 }
 
@@ -84,7 +89,8 @@ impl Default for Config {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Config> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
     }
 

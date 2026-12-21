@@ -19,12 +19,24 @@ struct Fixture {
 
 impl Fixture {
     fn new(players: usize) -> Self {
-        let mut tl = Timeline { map: "de_test".into(), tick_rate: RATE, ..Default::default() };
+        let mut tl = Timeline {
+            map: "de_test".into(),
+            tick_rate: RATE,
+            ..Default::default()
+        };
         for i in 0..players {
-            tl.players.push(PlayerInfo { slot: i as Slot, steamid: 7656119800000000 + i as u64, name: format!("p{i}") });
+            tl.players.push(PlayerInfo {
+                slot: i as Slot,
+                steamid: 7656119800000000 + i as u64,
+                name: format!("p{i}"),
+            });
             tl.tracks.push(Vec::new());
         }
-        tl.rounds.push(Round { number: 1, live_tick: 0, end_tick: None });
+        tl.rounds.push(Round {
+            number: 1,
+            live_tick: 0,
+            end_tick: None,
+        });
         Fixture { tl }
     }
 
@@ -53,6 +65,7 @@ impl Fixture {
     /// 0.15 s, hold it for `run_ticks`, then decelerate to 0 over `stop_ticks`.
     /// The crosshair keeps pointing at `aim_at` (+ `aim_offset_deg` of yaw).
     /// Returns the tick the player stands still again.
+    #[allow(clippy::too_many_arguments)]
     fn peek(
         &mut self,
         slot: Slot,
@@ -102,7 +115,11 @@ impl Fixture {
     }
 
     fn shot(&mut self, shooter: Slot, tick: u32, weapon: &str) {
-        self.tl.shots.push(Shot { tick, shooter, weapon: weapon.into() });
+        self.tl.shots.push(Shot {
+            tick,
+            shooter,
+            weapon: weapon.into(),
+        });
     }
 
     fn kill(&mut self, attacker: Slot, victim: Slot, tick: u32, weapon: &str, headshot: bool) {
@@ -186,7 +203,10 @@ fn holding_an_angle_is_not_a_peek() {
     f.kill(0, 1, 1100, "ak47", true);
     assert!(find_moments(&f.tl, &Config::default(), None).is_empty());
 
-    let cfg = Config { include_non_peeks: true, ..Config::default() };
+    let cfg = Config {
+        include_non_peeks: true,
+        ..Config::default()
+    };
     let m = find_moments(&f.tl, &cfg, None);
     assert_eq!(m.len(), 1);
     assert!(!m[0].kills[0].is_peek);
@@ -204,7 +224,10 @@ fn shooting_while_running_is_not_a_peek() {
     f.spotted(1, 0, 1030, shot);
     f.shot(0, shot, "ak47");
     f.kill(0, 1, shot, "ak47", true);
-    let cfg = Config { include_non_peeks: true, ..Config::default() };
+    let cfg = Config {
+        include_non_peeks: true,
+        ..Config::default()
+    };
     let a = &find_moments(&f.tl, &cfg, None)[0].kills[0];
     assert!(!a.is_peek, "{a:#?}");
     assert!(a.shot_speed > 150.0);
@@ -257,10 +280,30 @@ fn knife_and_team_or_self_kills_are_ignored() {
     let mut f = Fixture::new(2);
     clean_peek(&mut f, 0.0, 8);
     f.tl.kills[0].weapon = "knife_t".into();
-    assert!(find_moments(&f.tl, &Config { include_non_peeks: true, ..Config::default() }, None).is_empty());
+    assert!(
+        find_moments(
+            &f.tl,
+            &Config {
+                include_non_peeks: true,
+                ..Config::default()
+            },
+            None
+        )
+        .is_empty()
+    );
     f.tl.kills[0].weapon = "ak47".into();
     f.tl.kills[0].victim = 0;
-    assert!(find_moments(&f.tl, &Config { include_non_peeks: true, ..Config::default() }, None).is_empty());
+    assert!(
+        find_moments(
+            &f.tl,
+            &Config {
+                include_non_peeks: true,
+                ..Config::default()
+            },
+            None
+        )
+        .is_empty()
+    );
 }
 
 #[test]
@@ -323,7 +366,10 @@ fn shooting_before_visible_is_prefire() {
     for s in f.tl.tracks[1].iter_mut() {
         s.spotted_by = if s.tick >= k - 5 { 1 } else { 0 };
     }
-    let cfg = Config { include_non_peeks: true, ..Config::default() };
+    let cfg = Config {
+        include_non_peeks: true,
+        ..Config::default()
+    };
     let a = &find_moments(&f.tl, &cfg, None)[0].kills[0];
     assert!(a.prefire, "{a:#?}");
     assert_eq!(a.reaction_ms, None);

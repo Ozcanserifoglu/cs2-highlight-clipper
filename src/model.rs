@@ -102,7 +102,10 @@ impl Timeline {
     }
 
     pub fn track(&self, slot: Slot) -> &[Sample] {
-        self.tracks.get(slot as usize).map(|v| v.as_slice()).unwrap_or(&[])
+        self.tracks
+            .get(slot as usize)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
     }
 
     /// Latest sample at or before `tick`, if it is not older than `max_age` ticks.
@@ -131,16 +134,20 @@ impl Timeline {
 
     /// Resolve a player by exact steamid or case-insensitive name substring.
     pub fn find_player(&self, query: &str) -> Option<&PlayerInfo> {
-        if let Ok(id) = query.parse::<u64>() {
-            if let Some(p) = self.players.iter().find(|p| p.steamid == id) {
-                return Some(p);
-            }
+        if let Ok(id) = query.parse::<u64>()
+            && let Some(p) = self.players.iter().find(|p| p.steamid == id)
+        {
+            return Some(p);
         }
         let q = query.to_lowercase();
         self.players
             .iter()
             .find(|p| p.name.to_lowercase() == q)
-            .or_else(|| self.players.iter().find(|p| p.name.to_lowercase().contains(&q)))
+            .or_else(|| {
+                self.players
+                    .iter()
+                    .find(|p| p.name.to_lowercase().contains(&q))
+            })
     }
 
     pub fn seconds(&self, ticks: f32) -> f32 {

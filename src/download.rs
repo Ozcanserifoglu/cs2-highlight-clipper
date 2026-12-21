@@ -36,12 +36,17 @@ pub fn decode_share_code(code: &str) -> Result<MatchInfo> {
         .filter(|c| *c != '-')
         .collect();
     if chars.chars().count() != 25 {
-        bail!("share code should have 25 characters after CSGO-, got {}", chars.chars().count());
+        bail!(
+            "share code should have 25 characters after CSGO-, got {}",
+            chars.chars().count()
+        );
     }
     // Base-57 number, least significant character first, into 18 bytes.
     let mut big = [0u8; 18];
     for c in chars.chars().rev() {
-        let Some(digit) = DICTIONARY.find(c) else { bail!("invalid share code character {c:?}") };
+        let Some(digit) = DICTIONARY.find(c) else {
+            bail!("invalid share code character {c:?}")
+        };
         // big = big * 57 + digit (big-endian byte array)
         let mut carry = digit as u32;
         for b in big.iter_mut().rev() {
@@ -131,14 +136,20 @@ pub fn demos_in(dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 pub fn is_demo_file(p: &Path) -> bool {
-    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+    let name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     name.ends_with(".dem") || name.ends_with(".dem.gz") || name.ends_with(".dem.bz2")
 }
 
 fn enc(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()
@@ -166,10 +177,16 @@ mod tests {
     #[test]
     fn next_code_responses() {
         assert_eq!(
-            parse_next_code(200, r#"{"result":{"nextcode":"CSGO-aaaaa-bbbbb-ccccc-ddddd-eeeee"}}"#),
+            parse_next_code(
+                200,
+                r#"{"result":{"nextcode":"CSGO-aaaaa-bbbbb-ccccc-ddddd-eeeee"}}"#
+            ),
             NextCode::Next("CSGO-aaaaa-bbbbb-ccccc-ddddd-eeeee".into())
         );
-        assert_eq!(parse_next_code(200, r#"{"result":{"nextcode":"n/a"}}"#), NextCode::UpToDate);
+        assert_eq!(
+            parse_next_code(200, r#"{"result":{"nextcode":"n/a"}}"#),
+            NextCode::UpToDate
+        );
         assert_eq!(parse_next_code(202, ""), NextCode::UpToDate);
         assert_eq!(parse_next_code(403, ""), NextCode::BadAuth);
         assert_eq!(parse_next_code(412, ""), NextCode::BadKnownCode);

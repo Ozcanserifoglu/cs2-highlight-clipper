@@ -120,14 +120,17 @@ impl Collector {
 
         if let Ok(rules) = ents.get_by_class_name("CCSGameRulesProxy") {
             self.warmup = prop_bool(rules, "m_pGameRules.m_bWarmupPeriod").unwrap_or(false);
-            self.match_started = prop_bool(rules, "m_pGameRules.m_bHasMatchStarted").unwrap_or(true);
+            self.match_started =
+                prop_bool(rules, "m_pGameRules.m_bHasMatchStarted").unwrap_or(true);
             if let Some(n) = prop_i64(rules, "m_pGameRules.m_totalRoundsPlayed") {
                 self.total_rounds_played = n;
             }
         }
 
         for index in 1..=MAX_PLAYER_SLOTS {
-            let Ok(ctrl) = ents.get_by_index(index) else { continue };
+            let Ok(ctrl) = ents.get_by_index(index) else {
+                continue;
+            };
             if ctrl.class().name() != "CCSPlayerController" {
                 continue;
             }
@@ -151,9 +154,15 @@ impl Collector {
             if !prop_bool(ctrl, "m_bPawnIsAlive").unwrap_or(false) {
                 continue;
             }
-            let Some(handle) = prop_u64(ctrl, "m_hPlayerPawn") else { continue };
-            let Ok(pawn) = ents.get_by_handle(handle as usize) else { continue };
-            let Some(pos) = pawn_origin(pawn) else { continue };
+            let Some(handle) = prop_u64(ctrl, "m_hPlayerPawn") else {
+                continue;
+            };
+            let Ok(pawn) = ents.get_by_handle(handle as usize) else {
+                continue;
+            };
+            let Some(pos) = pawn_origin(pawn) else {
+                continue;
+            };
             let (pitch, yaw) = match pawn.get_property("m_angEyeAngles") {
                 Ok(FieldValue::Vector3D(a)) => (eye_angle(a[0]), eye_angle(a[1])),
                 _ => continue,
@@ -191,7 +200,8 @@ impl Collector {
                 if !self.live() {
                     return Ok(());
                 }
-                let (Some(victim), Some(attacker)) = (ev_slot(ev, "userid"), ev_slot(ev, "attacker"))
+                let (Some(victim), Some(attacker)) =
+                    (ev_slot(ev, "userid"), ev_slot(ev, "attacker"))
                 else {
                     return Ok(());
                 };
@@ -214,8 +224,15 @@ impl Collector {
                 }
                 if let Some(shooter) = ev_slot(ev, "userid") {
                     let weapon = ev_string(ev, "weapon").unwrap_or_default();
-                    let weapon = weapon.strip_prefix("weapon_").unwrap_or(&weapon).to_string();
-                    self.shots.push(Shot { tick, shooter, weapon });
+                    let weapon = weapon
+                        .strip_prefix("weapon_")
+                        .unwrap_or(&weapon)
+                        .to_string();
+                    self.shots.push(Shot {
+                        tick,
+                        shooter,
+                        weapon,
+                    });
                 }
             }
             "round_freeze_end" => {
@@ -229,10 +246,10 @@ impl Collector {
                 });
             }
             "round_end" => {
-                if let Some(r) = self.rounds.last_mut() {
-                    if r.end_tick.is_none() {
-                        r.end_tick = Some(tick);
-                    }
+                if let Some(r) = self.rounds.last_mut()
+                    && r.end_tick.is_none()
+                {
+                    r.end_tick = Some(tick);
                 }
             }
             _ => {}
@@ -251,7 +268,11 @@ impl Collector {
 /// source2-demo yields eye angles shifted by +180; an exact 0.0 is the
 /// default before the angle is first networked and is not shifted.
 fn eye_angle(raw: f32) -> f32 {
-    if raw == 0.0 { 0.0 } else { wrap_deg(raw - 180.0) }
+    if raw == 0.0 {
+        0.0
+    } else {
+        wrap_deg(raw - 180.0)
+    }
 }
 
 fn pawn_origin(pawn: &Entity) -> Option<[f32; 3]> {
@@ -341,7 +362,9 @@ fn ev_i64(ev: &GameEvent, key: &str) -> Option<i64> {
 /// Event player slot; 65535 / negative / > 63 means "nobody" (world, bomb...).
 fn ev_slot(ev: &GameEvent, key: &str) -> Option<Slot> {
     let v = ev_i64(ev, key)?;
-    (0..MAX_PLAYER_SLOTS as i64).contains(&v).then_some(v as Slot)
+    (0..MAX_PLAYER_SLOTS as i64)
+        .contains(&v)
+        .then_some(v as Slot)
 }
 
 fn ev_bool(ev: &GameEvent, key: &str) -> bool {

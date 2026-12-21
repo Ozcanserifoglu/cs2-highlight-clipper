@@ -35,7 +35,8 @@ pub struct Netcon {
 
 impl Netcon {
     pub fn connect(addr: &str) -> Result<Netcon> {
-        let stream = TcpStream::connect(addr).with_context(|| format!("connecting to CS2 console at {addr}"))?;
+        let stream = TcpStream::connect(addr)
+            .with_context(|| format!("connecting to CS2 console at {addr}"))?;
         Ok(Netcon { stream })
     }
 }
@@ -71,8 +72,15 @@ pub fn run(plan: &RecordingPlan, console: &mut dyn Console, opts: &RecordOptions
         console.send(line)?;
     }
     wait(opts.load_wait_s);
-    for clip in plan.clips.iter().filter(|c| opts.ranks.is_empty() || opts.ranks.contains(&c.rank)) {
-        println!("# clip {} ({}), score {}", clip.id, clip.summary, clip.score);
+    for clip in plan
+        .clips
+        .iter()
+        .filter(|c| opts.ranks.is_empty() || opts.ranks.contains(&c.rank))
+    {
+        println!(
+            "# clip {} ({}), score {}",
+            clip.id, clip.summary, clip.score
+        );
         for pov in &clip.povs {
             let (play_at, after) = split_console(&pov.console);
             for line in play_at {
@@ -95,7 +103,10 @@ pub fn run(plan: &RecordingPlan, console: &mut dyn Console, opts: &RecordOptions
 
 /// Split a POV's command list at the play command (`demo_resume`).
 fn split_console(lines: &[String]) -> (&[String], &[String]) {
-    let idx = lines.iter().position(|l| l.trim_start().starts_with("demo_resume")).unwrap_or(lines.len());
+    let idx = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("demo_resume"))
+        .unwrap_or(lines.len());
     lines.split_at(idx)
 }
 
@@ -105,7 +116,9 @@ mod tests {
 
     #[test]
     fn split_at_resume() {
-        let l: Vec<String> = ["demo_pause", "demo_gototick 5", "demo_resume", "demo_pause"].map(String::from).to_vec();
+        let l: Vec<String> = ["demo_pause", "demo_gototick 5", "demo_resume", "demo_pause"]
+            .map(String::from)
+            .to_vec();
         let (a, b) = split_console(&l);
         assert_eq!(a.len(), 2);
         assert_eq!(b[0], "demo_resume");

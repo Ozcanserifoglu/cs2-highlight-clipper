@@ -85,13 +85,22 @@ pub struct RecordingPlan {
 /// Same as [`RecordingPlan`]; the name used when reading a plan back from disk.
 pub type RecordingPlanFile = RecordingPlan;
 
-pub fn build_plan(tl: &Timeline, moments: &[Moment], demo_path_on_pc: &str, t: &RecordTemplates) -> RecordingPlan {
+pub fn build_plan(
+    tl: &Timeline,
+    moments: &[Moment],
+    demo_path_on_pc: &str,
+    t: &RecordTemplates,
+) -> RecordingPlan {
     let clips = moments.iter().map(|m| clip_plan(tl, m, t)).collect();
     RecordingPlan {
         demo: demo_path_on_pc.to_string(),
         map: tl.map.clone(),
         tick_rate: tl.tick_rate,
-        load_console: t.load.iter().map(|l| l.replace("{demo}", demo_path_on_pc)).collect(),
+        load_console: t
+            .load
+            .iter()
+            .map(|l| l.replace("{demo}", demo_path_on_pc))
+            .collect(),
         clips,
     }
 }
@@ -187,10 +196,20 @@ fn clip_plan(tl: &Timeline, m: &Moment, t: &RecordTemplates) -> ClipPlan {
 fn safe_name(s: &str) -> String {
     let out: String = s
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let trimmed = out.trim_matches('_');
-    if trimmed.is_empty() { "player".into() } else { trimmed.chars().take(24).collect() }
+    if trimmed.is_empty() {
+        "player".into()
+    } else {
+        trimmed.chars().take(24).collect()
+    }
 }
 
 #[cfg(test)]

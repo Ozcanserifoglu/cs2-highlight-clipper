@@ -114,7 +114,8 @@ pub fn find_moments(tl: &Timeline, cfg: &Config, only_attacker: Option<Slot>) ->
                 if g.last().is_some_and(|l| {
                     l.attacker == a.attacker
                         && a.tick - l.tick <= gap
-                        && tl.round_at(l.tick).map(|r| r.number) == tl.round_at(a.tick).map(|r| r.number)
+                        && tl.round_at(l.tick).map(|r| r.number)
+                            == tl.round_at(a.tick).map(|r| r.number)
                 }) =>
             {
                 g.push(a)
@@ -128,7 +129,11 @@ pub fn find_moments(tl: &Timeline, cfg: &Config, only_attacker: Option<Slot>) ->
         .filter(|g| cfg.include_non_peeks || g.iter().any(|k| k.is_peek))
         .map(|kills| build_moment(tl, cfg, kills))
         .collect();
-    moments.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.start_tick.cmp(&b.start_tick)));
+    moments.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then(a.start_tick.cmp(&b.start_tick))
+    });
     for (i, m) in moments.iter_mut().enumerate() {
         m.rank = i + 1;
     }
@@ -140,7 +145,11 @@ fn build_moment(tl: &Timeline, cfg: &Config, kills: Vec<KillAnalysis>) -> Moment
     let last = &kills[kills.len() - 1];
     let fight_start = kills
         .iter()
-        .map(|k| k.exposure_tick.unwrap_or(k.first_shot_tick).min(k.first_shot_tick))
+        .map(|k| {
+            k.exposure_tick
+                .unwrap_or(k.first_shot_tick)
+                .min(k.first_shot_tick)
+        })
         .min()
         .unwrap_or(first.tick);
     let peek_start = fight_start.saturating_sub(tl.ticks(cfg.peek_window_s));
@@ -159,7 +168,9 @@ fn build_moment(tl: &Timeline, cfg: &Config, kills: Vec<KillAnalysis>) -> Moment
         Pov {
             slot,
             steamid: p.map(|p| p.steamid).unwrap_or(0),
-            name: p.map(|p| p.name.clone()).unwrap_or_else(|| format!("slot {slot}")),
+            name: p
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| format!("slot {slot}")),
             role,
         }
     };
@@ -202,7 +213,9 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
         .filter(|o| o.attacker == kill.attacker && o.tick < k && o.victim != kill.attacker)
         .map(|o| o.tick)
         .max();
-    let window_start = k.saturating_sub(lookback).max(prev_kill.map_or(0, |t| t + 1));
+    let window_start = k
+        .saturating_sub(lookback)
+        .max(prev_kill.map_or(0, |t| t + 1));
 
     // 1. Burst of shots that ends in this kill.
     let chain_gap = tl.ticks(cfg.shot_chain_gap_s);
@@ -258,7 +271,8 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
         (Some(a), Some(b)) => len_xy(sub(b.pos, a.pos)),
         _ => 0.0,
     };
-    let is_peek = peak >= cfg.min_peek_speed && travel >= cfg.min_peek_travel && shot_speed <= accurate * 1.5;
+    let is_peek =
+        peak >= cfg.min_peek_speed && travel >= cfg.min_peek_travel && shot_speed <= accurate * 1.5;
 
     // 4. Aim.
     let aim_tick = exposure.unwrap_or(first_shot.saturating_sub(tl.ticks(0.25)));
@@ -277,7 +291,9 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
     // Components.
     let movement = if is_peek {
         let speed_part = unlerp(peak, cfg.min_peek_speed, max_speed);
-        let stop_part = stop_ms.map(|ms| unlerp(ms, cfg.stop_worst_ms, cfg.stop_best_ms)).unwrap_or(0.0);
+        let stop_part = stop_ms
+            .map(|ms| unlerp(ms, cfg.stop_worst_ms, cfg.stop_best_ms))
+            .unwrap_or(0.0);
         let accuracy_part = 1.0 - (shot_speed / accurate).clamp(0.0, 1.0);
         0.4 * speed_part + 0.3 * stop_part + 0.3 * accuracy_part
     } else {
@@ -288,7 +304,9 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
         None if prefire => 0.6,
         None => 0.3,
     };
-    let crosshair = aim_error_deg.map(|d| unlerp(d, cfg.aim_worst_deg, cfg.aim_best_deg)).unwrap_or(0.3);
+    let crosshair = aim_error_deg
+        .map(|d| unlerp(d, cfg.aim_worst_deg, cfg.aim_best_deg))
+        .unwrap_or(0.3);
     let flick = match (flick_deg, reaction_ms) {
         (Some(f), Some(r)) if f >= 25.0 && r <= 300.0 => 0.9 * (f / 60.0).min(1.0),
         _ => 0.0,
@@ -302,7 +320,9 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
     };
     let w = &cfg.weights;
     let wsum = (w.movement + w.reaction + w.aim + w.finish).max(f32::EPSILON);
-    let score = 100.0 * (w.movement * movement + w.reaction * reaction + w.aim * aim + w.finish * finish) / wsum;
+    let score = 100.0
+        * (w.movement * movement + w.reaction * reaction + w.aim * aim + w.finish * finish)
+        / wsum;
 
     let mut tags = Vec::new();
     if is_peek {
@@ -359,7 +379,12 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
         aim_error_deg: aim_error_deg.map(|x| (x * 10.0).round() / 10.0),
         flick_deg: flick_deg.map(|x| (x * 10.0).round() / 10.0),
         is_peek,
-        breakdown: Breakdown { movement: r1(movement), reaction: r1(reaction), aim: r1(aim), finish: r1(finish) },
+        breakdown: Breakdown {
+            movement: r1(movement),
+            reaction: r1(reaction),
+            aim: r1(aim),
+            finish: r1(finish),
+        },
         score: (score * 10.0).round() / 10.0,
         tags: tags.into_iter().map(String::from).collect(),
     })
@@ -368,7 +393,13 @@ pub fn analyze_kill(tl: &Timeline, cfg: &Config, kill: &Kill) -> Option<KillAnal
 /// Start of the last continuous stretch (before `kill_tick`) in which
 /// `viewer` spotted `target`. Small gaps are tolerated because spotting is
 /// only re-checked every few ticks.
-fn exposure_tick(tl: &Timeline, target: Slot, viewer: Slot, from: u32, kill_tick: u32) -> Option<u32> {
+fn exposure_tick(
+    tl: &Timeline,
+    target: Slot,
+    viewer: Slot,
+    from: u32,
+    kill_tick: u32,
+) -> Option<u32> {
     let bit = 1u64 << (viewer as u64 % 64);
     let samples = tl.samples_between(target, from, kill_tick);
     let recent = tl.ticks(0.5);
@@ -423,8 +454,16 @@ fn stop_time(speeds: &[(u32, f32)], peak: f32, accurate: f32) -> Option<u32> {
 }
 
 fn aim_error(attacker: &Sample, victim: &Sample) -> f32 {
-    let eye = [attacker.pos[0], attacker.pos[1], attacker.pos[2] + eye_height(attacker.duck)];
-    let head = [victim.pos[0], victim.pos[1], victim.pos[2] + eye_height(victim.duck)];
+    let eye = [
+        attacker.pos[0],
+        attacker.pos[1],
+        attacker.pos[2] + eye_height(attacker.duck),
+    ];
+    let head = [
+        victim.pos[0],
+        victim.pos[1],
+        victim.pos[2] + eye_height(victim.duck),
+    ];
     angle_between(view_dir(attacker.pitch, attacker.yaw), sub(head, eye))
 }
 
