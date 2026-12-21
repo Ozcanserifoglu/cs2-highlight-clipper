@@ -1,0 +1,295 @@
+//! Detector tests on hand-made timelines (no demo file needed).
+
+use super::*;
+use crate::model::{PlayerInfo, Round, Shot};
+
+const RATE: f32 = 64.0;
+
+/// Yaw/pitch that point from the standing eye above `from` (feet) at `to`.
+fn look_at(from: [f32; 3], to: [f32; 3]) -> (f32, f32) {
+    let d = [to[0] - from[0], to[1] - from[1], to[2] - (from[2] + 64.0)];
+    let yaw = d[1].atan2(d[0]).to_degrees();
+    let pitch = -(d[2].atan2((d[0] * d[0] + d[1] * d[1]).sqrt())).to_degrees();
+    (pitch, yaw)
+}
+
+struct Fixture {
+    tl: Timeline,
+}
+
+impl Fixture {
+    fn new(players: usize) -> Self {
+        let mut tl = Timeline { map: "de_test".into(), tick_rate: RATE, ..Default::default() };
+        for i in 0..players {
+            tl.players.push(PlayerInfo { slot: i as Slot, steamid: 7656119800000000 + i as u64, name: format!("p{i}") });
+            tl.tracks.push(Vec::new());
+        }
+        tl.rounds.push(Round { number: 1, live_tick: 0, end_tick: None });
+        Fixture { tl }
+    }
+
+    /// Player standing still at `pos` for ticks `from..=to`, looking at `look`.
+    fn stand(&mut self, slot: Slot, from: u32, to: u32, pos: [f32; 3], look: [f32; 3]) {
+        let (pitch, yaw) = look_at(pos, look);
+        for t in from..=to {
+            self.push(slot, t, pos, pitch, yaw);
+        }
+    }
+
+    fn push(&mut self, slot: Slot, tick: u32, pos: [f32; 3], pitch: f32, yaw: f32) {
+        self.tl.tracks[slot as usize].push(Sample {
+            tick,
+            pos,
+            pitch,
+            yaw,
+            health: 100,
+            duck: 0.0,
+            scoped: false,
+            spotted_by: 0,
+        });
+    }
+
+    /// Peek along +y: wait at `start` until `go`, accelerate to `top` u/s over
+    /// 0.15 s, hold it for `run_ticks`, then decelerate to 0 over `stop_ticks`.
+    /// The crosshair keeps pointing at `aim_at` (+ `aim_offset_deg` of yaw).
+    /// Returns the tick the player stands still again.
+    fn peek(
+        &mut self,
+        slot: Slot,
+        start: [f32; 3],
+        go: u32,
+        top: f32,
+        run_ticks: u32,
+        stop_ticks: u32,
+        aim_at: [f32; 3],
+        aim_offset_deg: f32,
+    ) -> u32 {
+        let mut pos = start;
+        let accel_ticks = 10;
+        let mut t = go;
+        let mut speed;
+        let total = accel_ticks + run_ticks + stop_ticks;
+        for i in 0..=total {
+            speed = if i < accel_ticks {
+                top * i as f32 / accel_ticks as f32
+            } else if i < accel_ticks + run_ticks {
+                top
+            } else {
+                top * (1.0 - (i - accel_ticks - run_ticks) as f32 / stop_ticks.max(1) as f32)
+            };
+            pos[1] += speed / RATE;
+            let (p, y) = look_at(pos, aim_at);
+            self.push(slot, t, pos, p, y + aim_offset_deg);
+            t += 1;
+        }
+        t - 1
+    }
+
+    fn hold_last(&mut self, slot: Slot, until: u32) {
+        let last = *self.tl.tracks[slot as usize].last().unwrap();
+        for t in last.tick + 1..=until {
+            self.push(slot, t, last.pos, last.pitch, last.yaw);
+        }
+    }
+
+    /// Mark `target` as spotted by `viewer` on ticks `from..=to`.
+    fn spotted(&mut self, target: Slot, viewer: Slot, from: u32, to: u32) {
+        for s in self.tl.tracks[target as usize].iter_mut() {
+            if s.tick >= from && s.tick <= to {
+                s.spotted_by |= 1 << viewer;
+            }
+        }
+    }
+
+    fn shot(&mut self, shooter: Slot, tick: u32, weapon: &str) {
+        self.tl.shots.push(Shot { tick, shooter, weapon: weapon.into() });
+    }
+
+    fn kill(&mut self, attacker: Slot, victim: Slot, tick: u32, weapon: &str, headshot: bool) {
+        self.tl.kills.push(Kill {
+            tick,
+            attacker,
+            victim,
+            weapon: weapon.into(),
+            headshot,
+            penetrated: false,
+            through_smoke: false,
+            noscope: false,
+            attacker_blind: false,
+            distance: 10.0,
+        });
+    }
+}
+
+const ENEMY: [f32; 3] = [600.0, 300.0, 0.0];
+const HEAD: [f32; 3] = [600.0, 300.0, 64.0];
+
+/// Attacker (slot 0) swings out with an AK, stops in ~80 ms and one-taps the
+/// enemy (slot 1) who is holding still. Returns the kill tick.
+fn clean_peek(f: &mut Fixture, aim_offset_deg: f32, reaction_ticks: u32) -> u32 {
+    f.stand(0, 900, 1000, [0.0, 0.0, 0.0], HEAD);
+    let still = f.peek(0, [0.0, 0.0, 0.0], 1001, 230.0, 12, 5, HEAD, aim_offset_deg);
+    let exposed = still - 3;
+    let shot = still + reaction_ticks;
+    f.hold_last(0, shot + 20);
+    f.stand(1, 900, shot, ENEMY, [0.0, 0.0, 64.0 + 64.0]);
+    f.spotted(1, 0, exposed, shot);
+    f.spotted(0, 1, exposed, shot);
+    f.shot(0, shot, "ak47");
+    f.kill(0, 1, shot, "ak47", true);
+    shot
+}
+
+#[test]
+fn clean_peek_is_detected_and_scores_high() {
+    let mut f = Fixture::new(2);
+    let k = clean_peek(&mut f, 0.0, 8);
+    let moments = find_moments(&f.tl, &Config::default(), None);
+    assert_eq!(moments.len(), 1);
+    let m = &moments[0];
+    let a = &m.kills[0];
+    assert!(a.is_peek, "{a:#?}");
+    assert_eq!(a.tick, k);
+    assert_eq!(a.shots, 1);
+    assert!(a.peak_speed >= 200.0, "{a:#?}");
+    assert!(a.shot_speed <= 215.0 * 0.34, "{a:#?}");
+    assert!(a.stop_ms.unwrap() <= 120.0, "{a:#?}");
+    assert!(a.aim_error_deg.unwrap() < 1.0, "{a:#?}");
+    assert_eq!(a.reaction_ms, Some(172.0)); // 11 ticks at 64/s
+    assert!(a.tags.iter().any(|t| t == "one-tap"));
+    assert!(a.tags.iter().any(|t| t == "pre-aim"));
+    assert!(a.tags.iter().any(|t| t == "counter-strafe"));
+    assert!(m.score >= 75.0, "score {}: {a:#?}", m.score);
+}
+
+#[test]
+fn povs_are_killer_then_victim() {
+    let mut f = Fixture::new(2);
+    clean_peek(&mut f, 0.0, 8);
+    let m = &find_moments(&f.tl, &Config::default(), None)[0];
+    assert_eq!(m.povs.len(), 2);
+    assert_eq!(m.povs[0].role, PovRole::Killer);
+    assert_eq!(m.povs[0].slot, 0);
+    assert_eq!(m.povs[1].role, PovRole::Victim);
+    assert_eq!(m.povs[1].slot, 1);
+    // Clip covers the peek with pre-roll and ends after the kill.
+    assert!(m.start_tick < 1001 && m.end_tick > m.kills[0].tick);
+}
+
+#[test]
+fn holding_an_angle_is_not_a_peek() {
+    let mut f = Fixture::new(2);
+    f.stand(0, 900, 1200, [0.0, 0.0, 0.0], HEAD);
+    f.stand(1, 900, 1100, ENEMY, [0.0, 0.0, 64.0 + 64.0]);
+    f.spotted(1, 0, 1090, 1100);
+    f.shot(0, 1100, "ak47");
+    f.kill(0, 1, 1100, "ak47", true);
+    assert!(find_moments(&f.tl, &Config::default(), None).is_empty());
+
+    let cfg = Config { include_non_peeks: true, ..Config::default() };
+    let m = find_moments(&f.tl, &cfg, None);
+    assert_eq!(m.len(), 1);
+    assert!(!m[0].kills[0].is_peek);
+    assert_eq!(m[0].kills[0].breakdown.movement, 0.0);
+}
+
+#[test]
+fn shooting_while_running_is_not_a_peek() {
+    let mut f = Fixture::new(2);
+    f.stand(0, 900, 1000, [0.0, 0.0, 0.0], HEAD);
+    // Long run with no stop; shoot mid-run.
+    f.peek(0, [0.0, 0.0, 0.0], 1001, 230.0, 60, 5, HEAD, 0.0);
+    let shot = 1040;
+    f.stand(1, 900, shot, ENEMY, [0.0, 0.0, 64.0 + 64.0]);
+    f.spotted(1, 0, 1030, shot);
+    f.shot(0, shot, "ak47");
+    f.kill(0, 1, shot, "ak47", true);
+    let cfg = Config { include_non_peeks: true, ..Config::default() };
+    let a = &find_moments(&f.tl, &cfg, None)[0].kills[0];
+    assert!(!a.is_peek, "{a:#?}");
+    assert!(a.shot_speed > 150.0);
+}
+
+#[test]
+fn good_crosshair_beats_bad_crosshair() {
+    let mut good = Fixture::new(2);
+    clean_peek(&mut good, 0.0, 8);
+    let mut bad = Fixture::new(2);
+    clean_peek(&mut bad, 18.0, 8);
+    let g = &find_moments(&good.tl, &Config::default(), None)[0];
+    let b = &find_moments(&bad.tl, &Config::default(), None)[0];
+    assert!(b.kills[0].aim_error_deg.unwrap() > 15.0);
+    assert!(g.score > b.score, "good {} bad {}", g.score, b.score);
+}
+
+#[test]
+fn slow_reaction_scores_lower() {
+    let mut fast = Fixture::new(2);
+    clean_peek(&mut fast, 0.0, 6);
+    let mut slow = Fixture::new(2);
+    clean_peek(&mut slow, 0.0, 40);
+    let f = find_moments(&fast.tl, &Config::default(), None)[0].kills[0].clone();
+    let s = find_moments(&slow.tl, &Config::default(), None)[0].kills[0].clone();
+    assert!(f.reaction_ms.unwrap() < s.reaction_ms.unwrap());
+    assert!(f.score > s.score);
+}
+
+#[test]
+fn quick_kills_merge_into_one_moment() {
+    let mut f = Fixture::new(3);
+    let k1 = clean_peek(&mut f, 0.0, 8);
+    let second = [620.0, 380.0, 0.0];
+    f.stand(2, 900, k1 + 30, second, [0.0, 0.0, 64.0 + 64.0]);
+    f.spotted(2, 0, k1 + 5, k1 + 30);
+    f.shot(0, k1 + 28, "ak47");
+    f.shot(0, k1 + 30, "ak47");
+    f.kill(0, 2, k1 + 30, "ak47", false);
+    let m = find_moments(&f.tl, &Config::default(), None);
+    assert_eq!(m.len(), 1);
+    assert_eq!(m[0].kills.len(), 2);
+    assert_eq!(m[0].povs.len(), 3);
+    let single = m[0].kills.iter().map(|k| k.score).fold(0.0f32, f32::max);
+    assert!(m[0].score > single);
+}
+
+#[test]
+fn knife_and_team_or_self_kills_are_ignored() {
+    let mut f = Fixture::new(2);
+    clean_peek(&mut f, 0.0, 8);
+    f.tl.kills[0].weapon = "knife_t".into();
+    assert!(find_moments(&f.tl, &Config { include_non_peeks: true, ..Config::default() }, None).is_empty());
+    f.tl.kills[0].weapon = "ak47".into();
+    f.tl.kills[0].victim = 0;
+    assert!(find_moments(&f.tl, &Config { include_non_peeks: true, ..Config::default() }, None).is_empty());
+}
+
+#[test]
+fn player_filter_keeps_only_their_kills() {
+    let mut f = Fixture::new(2);
+    clean_peek(&mut f, 0.0, 8);
+    assert_eq!(find_moments(&f.tl, &Config::default(), Some(0)).len(), 1);
+    assert!(find_moments(&f.tl, &Config::default(), Some(1)).is_empty());
+}
+
+#[test]
+fn unseen_victim_has_no_exposure() {
+    let mut f = Fixture::new(2);
+    clean_peek(&mut f, 0.0, 8);
+    for s in f.tl.tracks[1].iter_mut() {
+        s.spotted_by = 0;
+    }
+    let a = &find_moments(&f.tl, &Config::default(), None)[0].kills[0];
+    assert_eq!(a.exposure_tick, None);
+    assert_eq!(a.reaction_ms, None);
+}
+
+#[test]
+fn speed_series_ignores_teleports() {
+    let mut f = Fixture::new(1);
+    f.push(0, 1, [0.0, 0.0, 0.0], 0.0, 0.0);
+    f.push(0, 2, [2.0, 0.0, 0.0], 0.0, 0.0);
+    f.push(0, 3, [2000.0, 0.0, 0.0], 0.0, 0.0);
+    f.push(0, 4, [2002.0, 0.0, 0.0], 0.0, 0.0);
+    let s = speed_series(&f.tl.tracks[0], RATE);
+    assert!(s.iter().all(|(_, v)| *v < 200.0), "{s:?}");
+}
