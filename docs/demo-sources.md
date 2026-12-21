@@ -1,100 +1,109 @@
-# CS2 demolarını otomatik indirme: kaynaklar ve öneri
+# Where CS2 demos come from
 
-Araştırma tarihi: 21 Aralık 2026. Hesap açılmadı, hiçbir yere giriş yapılmadı, kod yazılmadı.
+Notes on getting demos onto the PC without clicking through each match by hand. Researched in December 2026 from public documentation and open source projects; nothing here was tested against a live account. Services change their rules, so check the linked pages before you build on any of this.
 
-## Kısa özet
+## Summary
 
-| Kaynak | Özcan'dan gereken | Otomatik çalışan | Sınırlar |
+| Source | What the user provides | What can run on its own | Limits |
 |---|---|---|---|
-| Valve MM / Premier (resmi Web API + Game Coordinator) | Steam Web API anahtarı, maç geçmişi kimlik doğrulama kodu, son maçının paylaşım kodu; GC adımı için Steam'in açık olduğu PC ya da ayrı bir bot Steam hesabı | Yeni maçların paylaşım kodları → demo linki → indirme | Demolar yaklaşık 30 gün (bazı kaynaklar 1 ay) duruyor; Web API'nin hız sınırı sıkı; GC'den "son maçlar" listesi sadece son 8 maç |
-| FACEIT | Data API anahtarı (Developer Portal'dan) yalnızca maç listesi için | Maç listesi ve maçın demo kaynak adresi | Asıl indirme için gereken Downloads API onaylı erişim istiyor ve başvurular şu an kapalı. Yani FACEIT demosu indirmek bugün elle (Watch Demo butonu) |
-| Leetify Public API | Leetify anahtarı | İstatistik verisi | Demo dosyası vermiyor görünüyor; arşiv tutmak kurallarına aykırı. Bu iş için uygun değil |
+| Valve matchmaking and Premier (Steam Web API plus the Game Coordinator) | A Steam Web API key, the match history authentication code, the share code of one recent match; for the Game Coordinator step, a PC with Steam signed in or a separate bot account | New share codes, then the demo link, then the download | Demos stay up for about 30 days; the Web API rate limit is strict; the Game Coordinator's recent match list holds only the last 8 matches |
+| FACEIT | A Data API key from the Developer Portal, only for the match list | The match list and each match's demo resource address | The Downloads API needs approved access and applications are closed, so FACEIT demos are downloaded by hand today |
+| Leetify Public API | A Leetify key | Statistics | No demo files that we could find, and its rules forbid keeping an archive. Not useful here |
 
-**Önerim (ilk prototip):** Valve tarafı, Windows oyun PC'sinde, Steam açıkken. Şifre ya da bot hesap gerekmiyor. FACEIT için şimdilik "yarı otomatik": program İndirilenler klasörünü izler, Özcan Watch Demo'ya bastığında demoyu kendisi alıp işler.
+The plan for cs2clip: Valve demos through the Steam client that is already running on the PC that plays CS2, which needs no password and no bot account. FACEIT stays half manual: you press Watch Demo in the match room, and the program picks the `.dem.gz` up from the Downloads folder.
 
----
+## 1. Valve (matchmaking, Premier, competitive)
 
-## 1. Valve (resmi matchmaking, Premier, competitive)
+### 1a. Finding new matches: Steam Web API
 
-### 1a. Yeni maçları bulmak: Steam Web API
-Kaynak: Valve Developer Wiki, "Counter-Strike: Global Offensive Access Match History"
-https://developer.valvesoftware.com/wiki/Counter-Strike:_Global_Offensive_Access_Match_History
+Source: Valve Developer Wiki, "Counter-Strike: Global Offensive Access Match History",
+<https://developer.valvesoftware.com/wiki/Counter-Strike:_Global_Offensive_Access_Match_History>
 
-- Uç nokta: `GET https://api.steampowered.com/ICSGOPlayers_730/GetNextMatchSharingCode/v1`
-- Parametreler: `key` (geliştiricinin Steam Web API anahtarı), `steamid`, `steamidkey` (oyuncunun "game authentication code"u), `knowncode` (bilinen son paylaşım kodu).
-- Yanıtlar: 200 → `result.nextcode` bir sonraki maçın kodu; 202 → zaten en güncel maç (`n/a`); 403 → geçersiz auth code; 412 → knowncode geçersiz, kullanıcı yeni kod verene kadar durulmalı; 429/503 → yavaşla.
-- Hız sınırı sayı olarak verilmiyor; "sıkı ve geliştiriciler arasında paylaşımlı" deniyor.
-- Auth code'u kullanıcı Steam Yardım sitesinden oluşturuyor ve istediği zaman iptal edebiliyor. Geliştiricinin Steam Web API Kullanım Koşulları'na uyması gerekiyor.
-- Not: Sayfa CS:GO döneminden kalma ve CS2'den hiç bahsetmiyor. Ama aşağıdaki cs-demo-downloader projesi aynı yöntemle CS2'de Premier, competitive ve wingman demolarını indirdiğini söylüyor. Wingman'in bu yolla geldiğini resmi kaynakta doğrulayamadım.
+- Endpoint: `GET https://api.steampowered.com/ICSGOPlayers_730/GetNextMatchSharingCode/v1`
+- Parameters: `key` (the developer's Steam Web API key), `steamid`, `steamidkey` (the player's game authentication code), `knowncode` (the last known share code).
+- Replies: 200 gives the next match's code in `result.nextcode`; 202 means you have the newest match (`n/a`); 403 means a bad authentication code; 412 means `knowncode` is invalid and you must wait for the user to supply a new one; 429 and 503 mean slow down.
+- The page gives no number for the rate limit, only that it is strict and shared between developers.
+- Players create the authentication code on the Steam Support site and can revoke it at any time. Developers must follow the Steam Web API Terms of Use.
+- The page dates from CS:GO and never mentions CS2. The cs-demo-downloader project (below) says the same method downloads CS2 Premier, competitive and wingman demos. We found no official source that confirms wingman.
 
-Özcan'dan gereken: kendi Steam hesabıyla alınan ücretsiz bir Steam Web API anahtarı, auth code ve son maçının paylaşım kodu (CS2'de maç detayında görünüyor).
+From the player: a free Steam Web API key from their own account, the authentication code, and the share code of a recent match (shown in the match details in CS2).
 
-### 1b. Paylaşım kodundan demo linkine: Game Coordinator (GC)
-Web API sadece paylaşım kodu veriyor, demo linki vermiyor. Link Steam Game Coordinator'dan alınıyor:
+### 1b. From share code to demo link: the Game Coordinator
 
-- Paylaşım kodu çözülünce `matchId`, `outcomeId`, `token` çıkıyor (csgo.readthedocs.io, `request_full_match_info`).
-- GC'ye `CMsgGCCStrike15_v2_MatchListRequestFullGameInfo` gönderiliyor, yanıt `CMsgGCCStrike15_v2_MatchList`.
-- Demo adresi `roundstatsall` dizisinin son elemanının `map` alanında. Kaynak: claabs/cs-demo-downloader, `src/steam-gc.ts`: `url: match.roundstatsall.at(-1)?.map`.
-- Adresin `replayNNN.valve.net/730/....dem.bz2` biçiminde olduğunu biliyorum ama bu araştırmada okuduğum bir kaynakta doğrulayamadım. İlk prototipte gerçek bir yanıta bakıp teyit etmek gerekiyor.
+The Web API returns share codes, not demo links. The link comes from the Steam Game Coordinator:
 
-GC'ye bağlanmanın iki yolu var:
+- A share code decodes to `matchId`, `outcomeId` and `token` (csgo.readthedocs.io, `request_full_match_info`). `cs2clip sharecode` does this step.
+- Send `CMsgGCCStrike15_v2_MatchListRequestFullGameInfo`; the reply is a `CMsgGCCStrike15_v2_MatchList`.
+- The demo address sits in the `map` field of the last entry in `roundstatsall`. Source: claabs/cs-demo-downloader, `src/steam-gc.ts`: `url: match.roundstatsall.at(-1)?.map`.
+- The address is said to look like `replayNNN.valve.net/730/....dem.bz2`, but none of the sources we read shows one. Check this against a real reply first.
 
-**Yol A: Özcan'ın PC'sindeki açık Steam üzerinden (önerdiğim)**
-- akiver/boiler-writter (MIT lisanslı, Windows/macOS/Linux için hazır sürümler var): Steamworks SDK ile GC'den `CMsgGCCStrike15_v2_MatchList` mesajını alıp dosyaya yazıyor. Argümansız çalışınca son maçları, `matchId outcomeId token` verilince tek bir maçı yazıyor. https://github.com/akiver/boiler-writter
-- CS Demo Manager bu aracı kullanıyor. Belgelerine göre Steam açık ve hesaba bağlı olmalı, CS2 arka planda kısa süre açılıyor, "son maçlar" listesi GC'nin verdiği son 8 maçla sınırlı ve demo linki maçtan 1 ay sonra geçersiz oluyor. CS Demo Manager Steam şifresi istemiyor. https://cs-demo-manager.com/docs/guides/downloads
-- Artısı: şifre, bot hesap yok. Kayıt da zaten aynı PC'de CS2 + OBS ile yapılacak.
-- Eksisi: PC açık ve Steam girişli olmalı. CS2 açıkken çalışıp çalışmadığını (CS2 zaten açıksa çakışma) denemek gerekiyor; okuduğum sayfalar bunu söylemiyor.
+There are two ways to reach the Game Coordinator.
 
-**Yol B: Bulutta ayrı bir bot Steam hesabıyla**
-- claabs/cs-demo-downloader (Docker, Node): "auth code mode" ikinci bir bot hesabı + Steam Web API anahtarı + her kullanıcı için authCode, steamId64, oldestShareCode istiyor; bot hesap CS2'yi kısa süre "başlatıp" GC'den maç verisini çekiyor. https://github.com/claabs/cs-demo-downloader
-- Kütüphane: DoctorMcKay/node-globaloffensive, `requestGame(shareCode)` ile; giriş yapılmış bir steam-user oturumu gerekiyor. https://www.npmjs.com/package/globaloffensive
-- Aynı projenin "GCPD mode"u ise Özcan'ın kendi Steam kullanıcı adı ve şifresini (ve isteğe bağlı Steam Guard shared_secret'ını) istiyor. Ana hesabın şifresini bir programa vermek riskli; bunu önermiyorum.
-- Koşullar: Bot hesapla otomatik GC erişimi Leetify gibi servislerin de kullandığı bir yöntem, ama Steam Abone Sözleşmesi'nin bu konuda ne dediğini bu araştırmada okumadım. Gri alan sayılır.
+**Through the Steam client on the player's PC.** akiver/boiler-writter (MIT, releases for Windows, macOS and Linux) uses the Steamworks SDK to fetch `CMsgGCCStrike15_v2_MatchList` and write it to a file. With no arguments it writes the recent matches; given `matchId outcomeId token` it writes one match. <https://github.com/akiver/boiler-writter>
 
-### 1c. Saklama süresi
-- csdb.gg: competitive ve Premier demoları yaklaşık 30 gün duruyor. https://csdb.gg/guides/demo-guide/
-- CS Demo Manager: demo linki maçtan 1 ay sonra geçersiz oluyor.
-- Yani program en az ayda bir (tercihen her maçtan sonra) çalışmalı.
+CS Demo Manager uses this tool. Its documentation says Steam must be running and signed in, CS2 starts in the background for a moment, the recent match list stops at the last 8 matches, and the demo link expires a month after the match. It never asks for a Steam password. <https://cs-demo-manager.com/docs/guides/downloads>
+
+This path needs no password and no bot account, and the recording happens on the same PC anyway. The PC has to be on with Steam signed in, and nobody has checked whether boiler-writter works while CS2 is already open.
+
+**From a server with a separate bot account.** claabs/cs-demo-downloader (Docker, Node) has an "auth code mode" that needs a second Steam account, a Steam Web API key, and an authentication code, SteamID64 and oldest share code for every player it follows. The bot account briefly "launches" CS2 to ask the Game Coordinator. <https://github.com/claabs/cs-demo-downloader>
+
+The library behind it is DoctorMcKay/node-globaloffensive (`requestGame(shareCode)`), which needs a signed in steam-user session. <https://www.npmjs.com/package/globaloffensive>
+
+The same project's "GCPD mode" asks for the player's own Steam username and password, and optionally the Steam Guard shared secret. Handing a main account's password to a program is a real risk, and cs2clip will not ask for one.
+
+Services like Leetify use bot accounts for Game Coordinator access. We did not read what the Steam Subscriber Agreement says about it, so treat it as a grey area.
+
+### 1c. How long demos stay up
+
+- csdb.gg: competitive and Premier demos stay for about 30 days. <https://csdb.gg/guides/demo-guide/>
+- CS Demo Manager: the demo link stops working a month after the match.
+
+So the downloader has to run at least once a month, and after every match is better.
 
 ## 2. FACEIT
 
-### 2a. Maç listesi: Data API (erişilebilir)
-- Anahtar Developer Portal'daki App Studio'dan oluşturuluyor; `Authorization: Bearer <api_key>`. Server side / client side seçimi var. https://docs.faceit.com/docs/data-api/
-- Ücretsiz olup olmadığı ve hız sınırları okuduğum sayfalarda yazmıyor.
-- Maç detayında `demo_url` alanı var (dizi). Kaynak: Rust `faceit` crate'inin tip tanımı, `demo_url: Option<Vec<String>>`. https://docs.rs/crate/faceit/latest/source/src/types.rs
-- Ama bu adres "private by default" bir bulut kaynağı; doğrudan indirilemiyor.
+### 2a. Match list: Data API (open)
 
-### 2b. Demo dosyası: Downloads API (şu an kapalı)
-Kaynak: https://docs.faceit.com/getting-started/Guides/download-api
-- `POST /download/v2/demos/download`, gövde `{ "resource_url": "..." }`, yanıt `payload.download_url` (imzalı adres). Örnek dosya `.dem.gz` (gzip).
-- Downloads API kapsamlı özel bir erişim anahtarı istiyor ve erişim onaya bağlı. **Başvurular şu an duraklatılmış, form kapalı**; e-postayla gelen talepler de değerlendirilmiyor.
-- "Match Demo Ready" webhook'u ile demonun hazır olduğu haber alınabiliyor (yine uygulama kurulumu gerekiyor).
-- Geçmiş: FACEIT Şubat 2024'te demo indirmeyi ücretli modele geçirdi; Leetify'a yıllık tahmini 270.000 € fiyat çıktı ve Leetify FACEIT otomatik içe aktarmayı durdurdu. https://leetify.com/blog/faceit-changes/
-- CS Demo Manager da FACEIT'in indirmeyi özel bir API'ye kısıtladığını ve uygulama içi indirmenin geri geleceği tarih olmadığını söylüyor.
-- Elle indirme: maç odasında "Watch Demo"; demolar 30 gün duruyor ve sıkıştırılmış geliyor. https://support.faceit.com/hc/en-us/articles/10622392832412-How-to-download-and-watch-a-CS2-demo
+- Create a key in App Studio on the Developer Portal and send it as `Authorization: Bearer <api_key>`. There are server side and client side keys. <https://docs.faceit.com/docs/data-api/>
+- The pages we read do not say whether it is free or what the rate limits are.
+- Match details have a `demo_url` field, a list of strings (from the type definitions of the Rust `faceit` crate). <https://docs.rs/crate/faceit/latest/source/src/types.rs>
+- That address points at a cloud resource that is private by default, so you cannot download it directly.
 
-Sonuç: FACEIT demosunu tam otomatik ve kurallara uygun indirmenin bugün bir yolu yok. Tarayıcıyı Özcan'ın girişiyle otomatikleştirmek (scraping) FACEIT koşullarına aykırı olabilir; önermiyorum.
+### 2b. Demo files: Downloads API (closed)
 
-Yarı otomatik çözüm: Data API ile son FACEIT maçlarını listele, Özcan Watch Demo'ya bassın, program İndirilenler klasöründeki `.dem.gz` dosyasını görüp açsın ve işlemeye başlasın.
+Source: <https://docs.faceit.com/getting-started/Guides/download-api>
 
-## 3. Diğerleri
-- **Leetify Public API**: İstatistik veriyor; demo linki verdiğine dair bir şey bulamadım. Kuralları yanıtları en fazla 8 saat önbelleğe almaya izin veriyor, arşiv tutmayı yasaklıyor. https://leetify.com/blog/leetify-api-developer-guidelines
-- **leetify/leetify-gcpd-upload**: Steam GCPD sayfalarındaki demo linklerini okuyan Chrome eklentisiydi; Kasım 2023'te arşivlenmiş.
-- **jakoch/csgo-cli**: CS:GO dönemi; demo indirmiyor, paylaşım kodu üretip csstats.gg'ye yüklüyor.
-- **CS Demo Manager** (akiver): Valve demolarını otomatik indirebiliyor (tray'de açık kalırsa, Steam açıkken). Kendi programımızı yazmadan önce "indirme" kısmını hemen çözmek isteyen için en hızlı yol bu.
+- `POST /download/v2/demos/download` with `{ "resource_url": "..." }` returns a signed address in `payload.download_url`. The example file is a gzipped `.dem.gz`.
+- The Downloads API needs a key with a special scope, and access needs approval. **Applications are paused and the form is closed**; requests by email are not looked at either.
+- A "Match Demo Ready" webhook announces new demos, which also needs an app set up.
+- Background: in February 2024 FACEIT moved demo downloads to a paid model. Leetify was quoted about 270,000 euros a year and stopped its automatic FACEIT import. <https://leetify.com/blog/faceit-changes/>
+- CS Demo Manager also says FACEIT limited downloads to a private API and that in app downloads have no return date.
+- By hand: press "Watch Demo" in the match room. Demos stay for 30 days and come compressed. <https://support.faceit.com/hc/en-us/articles/10622392832412-How-to-download-and-watch-a-CS2-demo>
 
-## 4. Önerilen ilk prototip akışı (Windows oyun PC'si)
-1. Rust programı `GetNextMatchSharingCode` ile yeni paylaşım kodlarını bulur (Web API anahtarı + auth code + başlangıç kodu ayar dosyasında).
-2. Her kodu `matchId/outcomeId/token`a çözer, boiler-writter'ı bu üçüyle çağırır (Steam açık olmalı).
-3. Çıkan protobuf'tan `roundstatsall[son].map` adresini okur, `.dem.bz2`yi indirir ve açar.
-4. demoparser2 ile peek analizine geçer.
-5. FACEIT için ayrıca İndirilenler klasörünü izler.
+There is no fully automatic download of FACEIT demos within their rules today. Driving a signed in browser to scrape the site may break FACEIT's terms, so cs2clip does not do it.
 
+The half manual flow: list recent FACEIT matches with the Data API, the player presses Watch Demo, and the program opens the `.dem.gz` it finds in the Downloads folder.
 
+## 3. Other projects
 
-## Doğrulayamadıklarım
-- Valve demo adresinin tam biçimi (`replayNNN.valve.net/...dem.bz2`).
-- Wingman demolarının Web API paylaşım kodu zincirine dahil olup olmadığı (cs-demo-downloader dahil diyor, resmi kaynak yok).
-- FACEIT Data API'nin ücretsiz olup olmadığı ve hız sınırları.
-- boiler-writter'ın CS2 açıkken çalışıp çalışmadığı.
-- Steam Abone Sözleşmesi'nin bot hesap kullanımı hakkında ne dediği.
+- **Leetify Public API**: statistics, and no sign of demo links. Its rules allow caching replies for 8 hours at most and forbid keeping an archive. <https://leetify.com/blog/leetify-api-developer-guidelines>
+- **leetify/leetify-gcpd-upload**: a Chrome extension that read demo links from Steam's GCPD pages. Archived in November 2023.
+- **jakoch/csgo-cli**: from the CS:GO era. It makes share codes and uploads them to csstats.gg, and downloads no demos.
+- **CS Demo Manager** (akiver): downloads Valve demos on its own while it sits in the tray with Steam running. If you want automatic downloads today, before cs2clip has them, this is the quickest way.
+
+## 4. Planned download flow in cs2clip
+
+1. Ask `GetNextMatchSharingCode` for new share codes, with the Web API key, authentication code and starting code from `clipper.toml`.
+2. Decode each code into `matchId/outcomeId/token` and call boiler-writter with them (Steam must be running).
+3. Read the `roundstatsall[last].map` address from its output, download the `.dem.bz2` and analyse it.
+4. For FACEIT, watch the Downloads folder.
+
+Steps 1 and 3 are not written yet; `src/download.rs` has the URL building, the reply handling and the boiler-writter arguments.
+
+## Open questions
+
+- The exact form of the Valve demo address (`replayNNN.valve.net/...dem.bz2`).
+- Whether wingman demos show up in the Web API share code chain (cs-demo-downloader says yes; no official source).
+- Whether the FACEIT Data API is free, and its rate limits.
+- Whether boiler-writter runs while CS2 is open.
+- What the Steam Subscriber Agreement says about bot accounts.
