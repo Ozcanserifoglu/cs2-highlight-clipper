@@ -46,6 +46,8 @@ struct Cli {
 enum AccountCmd {
     /// Show what is set (secrets stay hidden).
     Show,
+    /// Sign in through Steam in the browser to fill in your SteamID64.
+    Signin,
     /// Ask for each value in turn. Press Enter to keep the current one.
     Set {
         /// SteamID64 (17 digits).
@@ -508,6 +510,18 @@ pub fn run() -> Result<ExitCode> {
             let home = cli.home.unwrap_or_else(app_dir);
             match action.unwrap_or(AccountCmd::Show) {
                 AccountCmd::Show => show_account(&home)?,
+                AccountCmd::Signin => {
+                    println!("Opening the Steam sign in page in your browser…");
+                    let id = cs2_clipper::fetch::steam_login::sign_in(
+                        &UreqHttp::default(),
+                        &mut |url| cs2_clipper::fetch::steam_login::open_browser(url),
+                        Duration::from_secs(300),
+                    )?;
+                    let mut a = Account::load(&home)?;
+                    a.steamid = id.to_string();
+                    a.save(&home)?;
+                    println!("signed in as SteamID64 {id}");
+                }
                 AccountCmd::Set {
                     steamid,
                     last_code,

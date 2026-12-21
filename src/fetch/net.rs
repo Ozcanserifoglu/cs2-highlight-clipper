@@ -10,6 +10,12 @@ pub type Body = Box<dyn Read + Send>;
 pub trait Http: Send + Sync {
     /// GET `url`. Any status comes back as `Ok`; only network errors fail.
     fn get(&self, url: &str) -> Result<(u16, Body)>;
+
+    /// POST a form to `url`. Any status comes back as `Ok`.
+    fn post_form(&self, url: &str, form: &[(String, String)]) -> Result<(u16, Body)> {
+        let _ = (url, form);
+        anyhow::bail!("this client cannot post")
+    }
 }
 
 /// The real client.
@@ -33,6 +39,13 @@ impl Default for UreqHttp {
 impl Http for UreqHttp {
     fn get(&self, url: &str) -> Result<(u16, Body)> {
         let resp = self.agent.get(url).call()?;
+        let status = resp.status().as_u16();
+        Ok((status, Box::new(resp.into_body().into_reader())))
+    }
+
+    fn post_form(&self, url: &str, form: &[(String, String)]) -> Result<(u16, Body)> {
+        let pairs: Vec<(&str, &str)> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let resp = self.agent.post(url).send_form(pairs)?;
         let status = resp.status().as_u16();
         Ok((status, Box::new(resp.into_body().into_reader())))
     }

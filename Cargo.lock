@@ -902,6 +902,7 @@ dependencies = [
  "egui-phosphor",
  "egui_kittest",
  "flate2",
+ "form_urlencoded",
  "libloading 0.9.1",
  "rfd",
  "rpassword",

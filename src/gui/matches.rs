@@ -12,6 +12,7 @@ use cs2_clipper::best::{self, Candidate};
 use cs2_clipper::config::Settings;
 use cs2_clipper::fetch::gc::SavedReply;
 use cs2_clipper::fetch::net::UreqHttp;
+use cs2_clipper::fetch::steam_login;
 use cs2_clipper::fetch::steamgc::InAppGc;
 use cs2_clipper::fetch::sync::{Ctx, check_steam, import_file};
 use cs2_clipper::fetch::watch::FolderWatcher;
@@ -287,6 +288,26 @@ impl MatchesView {
         self.message = None;
     }
 
+    /// Steam's OpenID sign in in the browser; saves the SteamID64 it gives.
+    fn steam_sign_in(&mut self, ctx: &egui::Context) {
+        if self.busy() || !self.save_account() {
+            return;
+        }
+        self.start(ctx, move |home, log| {
+            log("Waiting for the Steam sign in in your browser");
+            let id = steam_login::sign_in(
+                &UreqHttp::default(),
+                &mut |url| steam_login::open_browser(url),
+                Duration::from_secs(300),
+            )
+            .map_err(|e| format!("{e:#}"))?;
+            let mut a = Account::load(home).map_err(|e| format!("{e:#}"))?;
+            a.steamid = id.to_string();
+            a.save(home).map_err(|e| format!("{e:#}"))?;
+            Ok(format!("Signed in through Steam as {id}"))
+        });
+    }
+
     pub fn check_steam(&mut self, ctx: &egui::Context, settings: &Settings) {
         if self.busy() || !self.save_account() {
             return;
@@ -394,10 +415,13 @@ impl MatchesView {
                     Ok(s) => (s, false),
                     Err(e) => (e, true),
                 });
-                // The check moves the last share code on.
+                // The check moves the last share code on; the sign in sets
+                // the SteamID.
                 if let Ok(a) = Account::load(&self.home) {
                     self.account.last_share_code = a.last_share_code.clone();
                     self.saved.last_share_code = a.last_share_code;
+                    self.account.steamid = a.steamid.clone();
+                    self.saved.steamid = a.steamid;
                 }
                 self.reload_library();
             }
@@ -511,13 +535,27 @@ impl MatchesView {
             true,
             "Make one at steamcommunity.com/dev/apikey (any domain name works).",
         );
+        if ui
+            .add_enabled(
+                !self.busy(),
+                egui::Button::new(format!("{}  Sign in through Steam", icon::STEAM_LOGO)),
+            )
+            .on_hover_text(
+                "Opens Steam's own sign in page in your browser and fills in your SteamID64",
+            )
+            .clicked()
+        {
+            let ctx = ui.ctx().clone();
+            self.steam_sign_in(&ctx);
+        }
+        ui.add_space(4.0);
         field(
             ui,
             (2, done[1]),
             "SteamID64",
             &mut self.account.steamid,
             false,
-            "17 digits starting with 7656119. Your account details page shows it.",
+            "Sign in through Steam fills it in, or type the 17 digits starting with 7656119.",
         );
         field(
             ui,

@@ -21,6 +21,7 @@ pub mod gc;
 pub mod library;
 pub mod net;
 pub mod steam;
+pub mod steam_login;
 pub mod steamgc;
 pub mod sync;
 pub mod unpack;
