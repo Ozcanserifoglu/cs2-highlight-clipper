@@ -3,6 +3,8 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -21,6 +23,7 @@ use cs2_clipper::fetch::{Account, Entry, Library, Source, Status, app_dir};
 use cs2_clipper::plan::RecordingPlan;
 use cs2_clipper::record::record_and_finish;
 use cs2_clipper::tools::find_or_fetch;
+use cs2_clipper::{auto, cs2};
 
 use super::theme::{self, ACCENT, BLUE, GREEN, MUTED, RED, icon};
 
@@ -46,6 +49,9 @@ where
     });
     Job { rx }
 }
+
+/// How often the app looks whether the player is away.
+const AUTO_EVERY: Duration = Duration::from_secs(30);
 
 /// How often the watched folder is read.
 const POLL_EVERY: Duration = Duration::from_secs(3);
@@ -79,6 +85,10 @@ pub struct MatchesView {
     /// Whether the running job is a recording (true) or the setup check, whose
     /// answer stays in the Recording box.
     rec_announce: bool,
+    /// Stops the running clip making when the player comes back.
+    rec_cancel: Option<Arc<AtomicBool>>,
+    /// Next look at whether the player is away.
+    next_auto_check: Option<Instant>,
     /// Latest progress lines, newest last.
     pub log: VecDeque<String>,
     pub watching: bool,
@@ -115,6 +125,8 @@ impl Default for MatchesView {
             rec_message: None,
             rec_result: None,
             rec_announce: false,
+            rec_cancel: None,
+            next_auto_check: None,
             log: VecDeque::new(),
             watching: false,
             watcher: None,
@@ -186,11 +198,43 @@ impl MatchesView {
                 a.cs2_console_addr(),
                 &settings,
                 home,
+                None,
                 log,
             )
             .map(|made| format!("Made {} videos in {}", made.len(), out.display()))
             .map_err(|e| format!("{e:#}"))
         });
+    }
+
+    /// Start making clips when the player is away, stop when they are back.
+    fn auto_tick(&mut self, ctx: &egui::Context, settings: &Settings) {
+        if !self.saved.auto_clips {
+            return;
+        }
+        ctx.request_repaint_after(AUTO_EVERY);
+        if let Some(c) = &self.rec_cancel {
+            if self.rec_busy() && auto::player_is_back(auto::idle_seconds()) {
+                c.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        if self.rec_busy() || self.next_auto_check.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        self.next_auto_check = Some(Instant::now() + AUTO_EVERY);
+        let idle = auto::idle_seconds();
+        if !auto::should_start(idle, cs2::is_running(), &settings.auto)
+            || auto::pending(&self.library, &settings.auto).is_empty()
+        {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let settings = settings.clone();
+        self.start_rec(ctx, true, move |home, log| {
+            auto::run(home, &settings, flag, log).map_err(|e| format!("{e:#}"))
+        });
+        self.rec_cancel = Some(cancel);
     }
 
     /// Plan and record a montage of the best moments in the library.
@@ -212,6 +256,7 @@ impl MatchesView {
                 a.cs2_console_addr(),
                 &settings,
                 home,
+                None,
                 log,
             )
             .map(|made| format!("Made {} videos in {}", made.len(), out.display()))
@@ -255,6 +300,7 @@ impl MatchesView {
         F: FnOnce(&Path, &mut dyn FnMut(&str)) -> Result<String, String> + Send + 'static,
     {
         self.rec_announce = announce;
+        self.rec_cancel = None;
         self.rec_job = Some(spawn(&self.home, ctx, work));
         self.rec_message = None;
         self.rec_progress = None;
@@ -448,6 +494,7 @@ impl MatchesView {
                 self.rec_message = Some(m);
             }
         }
+        self.auto_tick(ctx, settings);
         if let (Some(w), Some(at)) = (&mut self.watcher, self.next_poll)
             && Instant::now() >= at
         {
@@ -675,6 +722,20 @@ impl MatchesView {
         {
             let ctx = ui.ctx().clone();
             self.check_setup(&ctx, settings);
+        }
+        let mut auto_on = self.account.auto_clips;
+        if ui
+            .checkbox(&mut auto_on, "Make clips by itself while I'm away")
+            .on_hover_text(format!(
+                "After {} minutes without mouse or keyboard, and only while CS2 is closed, \
+                 the app makes clips of the best moments of new matches. It stops and closes \
+                 CS2 as soon as you touch the PC. CS Clipper has to stay open.",
+                settings.auto.idle_minutes
+            ))
+            .changed()
+        {
+            self.account.auto_clips = auto_on;
+            let _ = self.save_account();
         }
         self.rec_status(ui);
 

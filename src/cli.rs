@@ -343,6 +343,7 @@ pub fn run() -> Result<ExitCode> {
                 ranks: rank,
                 real_time: !dry_run,
                 out_dir: Some(out.clone()),
+                cancel: None,
             };
             let capture = !manual && !dry_run;
             let tools = if capture {

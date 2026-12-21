@@ -112,6 +112,10 @@ The screen grab lives under `[capture]`: pick another monitor with `monitor = 1`
 
 With `--manual`, `cs2clip record` does not record the screen. It prints when to start and stop your own recorder and the file name to save each recording under. Put the files in the clips folder and run `cs2clip finish <folder>` to make the videos. `finish` also redoes the videos after you change the settings, without recording again.
 
+## Clips while you are away
+
+Switch on **Make clips by itself while I'm away** in the Recording box. After 10 minutes without mouse or keyboard input, and only while CS2 is closed, the app makes clips of new matches: up to three moments per match that score 65 or more, in every format, joined into one video per match. Each match gets a folder of its own in the videos folder. As soon as you touch the PC it stops before the next view and closes CS2; the match is tried again the next time you are away. CS Clipper has to stay open for this. The numbers live under `[auto]` in `clipper.toml`.
+
 ## Your best across matches
 
 Each analysed match keeps its moments next to the demo, so the app can rank all of them together. The **Your best** card on the My matches screen lists your top five and marks with a `+` the ones above your usual level, which is the score three in four of your moments stay under. It needs at least eight moments to say what usual is. **Record a montage** opens those moments in CS2, records them and joins them into one video, best one last, in both the wide and the vertical format.
@@ -127,12 +131,14 @@ cs2clip record montage.json        # record it; montage.mp4 and montage_vertical
 
 ## Downloading your matches
 
-Valve keeps matchmaking and Premier demos for about a month. To have them downloaded for you, give the app four things once. Open **My matches** in the app and fill in the form, or run `cs2clip account set`, which asks for each one and hides the secret ones while you type.
+Valve keeps matchmaking and Premier demos for about a month. To have them downloaded for you, open **My matches** once:
 
-1. A Steam Web API key. Make one at <https://steamcommunity.com/dev/apikey> while signed in to Steam. It asks for a domain name; any name works.
-2. Your SteamID64, the 17 digit number that starts with 7656119. Your Steam account details page shows it.
-3. A match history authentication code. Make it on Steam Support: pick Counter-Strike 2, then the match history option, and create the code. You can revoke it on the same page at any time.
-4. The share code of one recent match, `CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx`. The same Steam Support page shows the code of your latest match. The app only looks for matches after this one, and moves the code forward as it goes.
+1. Press **Sign in through Steam**. Steam's own sign in page opens in your browser, and the app learns your SteamID64 from it. It never sees your password. (`cs2clip account signin` does the same from the command line.)
+2. Paste your match history authentication code. Make it on Steam Support: pick Counter-Strike 2, then the match history option, and create the code. You can revoke it on the same page at any time.
+
+That is all. The first check asks Steam for your latest match by itself, through the same connection CS2 uses for its Your Matches tab, and starts from there. If that fails, paste the share code of one recent match (`CSGO-xxxxx-...`, on the same Steam Support page) into the optional field.
+
+Release builds ask Steam through a small CS Clipper server that holds the Steam Web API key, so you need none of your own. The server passes your SteamID, match history code and last share code to Steam and keeps nothing; its code is in [relay/](relay/). A build without that server shows a field for your own key from <https://steamcommunity.com/dev/apikey>.
 
 Then press **Check for new matches**, or run `cs2clip fetch`. For each new match, the app gets the share code from the Steam Web API, asks Valve's Game Coordinator for the demo link, downloads and unpacks the demo, and ranks its moments. The demos land in a `demos` folder next to `account.toml` unless you pick another one.
 
@@ -304,6 +310,9 @@ src/plan.rs       moments to recording plan, console commands, ffmpeg
 src/record.rs     drives CS2 through a plan
 src/capture.rs    records the screen with ffmpeg
 src/tools.rs      finds ffmpeg, or fetches it on Windows
+src/cs2.rs        opens CS2 for a recording and closes it after
+src/auto.rs       clips while the player is away
+relay/            Cloudflare worker that asks Steam with one shared API key
 src/finish.rs     ffmpeg: full, side by side, vertical, captions, montage
 src/best.rs       best moments across the library, usual level, montage plan
 src/download.rs   share codes and Steam Web API replies

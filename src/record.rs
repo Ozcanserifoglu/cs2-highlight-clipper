@@ -6,10 +6,12 @@
 use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::capture::FfmpegRecorder;
 use crate::config::Settings;
@@ -87,7 +89,12 @@ pub struct RecordOptions {
     pub real_time: bool,
     /// Move each recording here under the plan's file name.
     pub out_dir: Option<PathBuf>,
+    /// Set from outside to stop before the next view.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
+
+/// The error a cancelled recording ends with.
+pub const CANCELLED: &str = "recording stopped before it was done";
 
 /// Walk the plan: send console commands for each POV and record it. Returns
 /// what was recorded, ready for [`crate::finish`].
@@ -119,6 +126,13 @@ pub fn run(
         ));
         let mut povs = Vec::new();
         for pov in &clip.povs {
+            if opts
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::Relaxed))
+            {
+                bail!(CANCELLED);
+            }
             let (play_at, after) = split_console(&pov.console);
             for line in play_at {
                 console.send(line)?;
@@ -173,6 +187,7 @@ pub fn run(
 /// Play each moment in CS2, record the screen and make the finished videos:
 /// what the app's Record buttons run. `plans` share one output folder;
 /// `montage` joins them. ffmpeg is fetched into `app_dir` on first use.
+#[allow(clippy::too_many_arguments)]
 pub fn record_and_finish(
     plans: &[RecordingPlan],
     montage: bool,
@@ -180,6 +195,7 @@ pub fn record_and_finish(
     cs2_console: &str,
     settings: &Settings,
     app_dir: &Path,
+    cancel: Option<Arc<AtomicBool>>,
     log: &mut dyn FnMut(&str),
 ) -> Result<Vec<PathBuf>> {
     let tools = find_or_fetch(
@@ -195,6 +211,7 @@ pub fn record_and_finish(
         ranks: Vec::new(),
         real_time: true,
         out_dir: Some(out.to_path_buf()),
+        cancel,
     };
     let mut rec = FfmpegRecorder::new(
         tools.ffmpeg.clone(),
@@ -390,6 +407,7 @@ mod tests {
             ranks: vec![],
             real_time: false,
             out_dir: Some(out.path().to_path_buf()),
+            cancel: None,
         };
         let clips = run(&plan, &mut con, &mut rec, &opts, &mut |_| {}).unwrap();
         assert_eq!(clips.len(), 1);
@@ -491,6 +509,7 @@ mod tests {
             &addr,
             &settings,
             home.path(),
+            None,
             &mut |l| lines.push(l.to_string()),
         )
         .unwrap();

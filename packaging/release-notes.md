@@ -1,5 +1,7 @@
 CS Clipper, <https://csclipper.com>.
 
+New in 0.4.0: setting up takes two steps. Sign in through Steam to fill in your SteamID, paste your match history code, and the app finds your latest match by itself. Switch on "Make clips by itself while I'm away" and new matches turn into clips while you are away from the PC.
+
 New in 0.3.1: recording needs no other program. When you press Record, the app opens its own CS2 in insecure mode (VAC off for that session only), records the screen while each moment plays, and closes CS2 when the clips are done. It gets ffmpeg by itself on the first recording. You add nothing to your Steam launch options; start CS2 the normal way to play. Errors from recording now show only where you record, not on My matches.
 
 New in 0.3.0: tick moments and press Record to get the full clip, a side by side view and a 9:16 vertical cut with a caption. The Your best card on My matches ranks your moments across all your matches and records them as one montage.
