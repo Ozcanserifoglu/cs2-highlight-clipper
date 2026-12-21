@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 
 use cs2_clipper::config::{Config, Settings};
-use cs2_clipper::detect::{Moment, find_moments};
+use cs2_clipper::detect::{HighlightKind, Moment, find_moments};
 use cs2_clipper::model::Timeline;
 use cs2_clipper::plan::build_plan;
 use cs2_clipper::{download, parse, record};
@@ -13,7 +13,7 @@ use cs2_clipper::{download, parse, record};
 #[command(
     name = "cs2clip",
     version,
-    about = "Find fast peeks in CS2 demos and plan clips from both POVs"
+    about = "Find peeks, multi-kills and clutches in CS2 demos and plan the clips"
 )]
 struct Cli {
     /// Settings file (see `cs2clip config`).
@@ -27,7 +27,7 @@ struct Cli {
 enum Cmd {
     /// List the players in a demo.
     Players { demo: PathBuf },
-    /// Rank the best peeks in a demo.
+    /// Rank the best moments in a demo.
     Analyze {
         demo: PathBuf,
         /// Only this player's kills (steamid or part of the name).
@@ -36,7 +36,10 @@ enum Cmd {
         /// How many moments to show.
         #[arg(short = 'n', long, default_value_t = 10)]
         top: usize,
-        /// Also list kills that were not peeks.
+        /// Only these kinds: clutch, multi-kill, peek, kill (comma separated).
+        #[arg(short, long, value_delimiter = ',', value_parser = parse_kind)]
+        kind: Vec<HighlightKind>,
+        /// Also list single kills that are not a peek, multi-kill or clutch.
         #[arg(long)]
         all: bool,
         /// Write the full analysis as JSON.
@@ -50,6 +53,9 @@ enum Cmd {
         player: Option<String>,
         #[arg(short = 'n', long, default_value_t = 5)]
         top: usize,
+        /// Only these kinds: clutch, multi-kill, peek, kill (comma separated).
+        #[arg(short, long, value_delimiter = ',', value_parser = parse_kind)]
+        kind: Vec<HighlightKind>,
         /// Demo path on the PC that runs CS2 (default: the path given above).
         #[arg(long)]
         demo_path_on_pc: Option<String>,
@@ -122,14 +128,17 @@ fn main() -> Result<()> {
             demo,
             player,
             top,
+            kind,
             all,
             json,
         } => {
             let cfg = Config {
-                include_non_peeks: all || cfg.include_non_peeks,
+                include_non_peeks: all
+                    || cfg.include_non_peeks
+                    || kind.contains(&HighlightKind::Kill),
                 ..cfg
             };
-            let (tl, moments) = load_and_find(&demo, player.as_deref(), &cfg)?;
+            let (tl, moments) = load_and_find(&demo, player.as_deref(), &cfg, &kind)?;
             print_moments(&tl, &moments, top);
             if let Some(path) = json {
                 std::fs::write(&path, serde_json::to_string_pretty(&moments)?)?;
@@ -140,10 +149,15 @@ fn main() -> Result<()> {
             demo,
             player,
             top,
+            kind,
             demo_path_on_pc,
             out,
         } => {
-            let (tl, moments) = load_and_find(&demo, player.as_deref(), &cfg)?;
+            let cfg = Config {
+                include_non_peeks: cfg.include_non_peeks || kind.contains(&HighlightKind::Kill),
+                ..cfg
+            };
+            let (tl, moments) = load_and_find(&demo, player.as_deref(), &cfg, &kind)?;
             let pc_path = demo_path_on_pc.unwrap_or_else(|| demo.display().to_string());
             let moments: Vec<Moment> = moments.into_iter().take(top).collect();
             let plan = build_plan(&tl, &moments, &pc_path, &file_cfg.record);
@@ -201,10 +215,16 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+fn parse_kind(s: &str) -> Result<HighlightKind, String> {
+    HighlightKind::parse(s)
+        .ok_or_else(|| format!("unknown kind {s:?} (use clutch, multi-kill, peek or kill)"))
+}
+
 fn load_and_find(
     demo: &std::path::Path,
     player: Option<&str>,
     cfg: &Config,
+    kinds: &[HighlightKind],
 ) -> Result<(Timeline, Vec<Moment>)> {
     let tl = parse::parse_file(demo)?;
     let slot = match player {
@@ -217,7 +237,13 @@ fn load_and_find(
         },
         None => None,
     };
-    let moments = find_moments(&tl, cfg, slot);
+    let mut moments = find_moments(&tl, cfg, slot);
+    if !kinds.is_empty() {
+        moments.retain(|m| kinds.iter().any(|&k| m.has_kind(k)));
+        for (i, m) in moments.iter_mut().enumerate() {
+            m.rank = i + 1;
+        }
+    }
     Ok((tl, moments))
 }
 
@@ -228,18 +254,35 @@ fn print_moments(tl: &Timeline, moments: &[Moment], top: usize) {
         tl.kills.len(),
         moments.len()
     );
+    let count = |k: HighlightKind| moments.iter().filter(|m| m.has_kind(k)).count();
+    println!(
+        "{} clutches, {} multi-kills, {} peeks\n",
+        count(HighlightKind::Clutch),
+        count(HighlightKind::MultiKill),
+        count(HighlightKind::Peek)
+    );
     for m in moments.iter().take(top) {
         let secs = tl.seconds((m.end_tick - m.start_tick) as f32);
         println!(
-            "#{:<2} score {:>5.1}  round {:<2}  {}  ticks {}-{} ({:.1}s)",
+            "#{:<2} score {:>5.1}  round {:<2}  {}  [{}]  ticks {}-{} ({:.1}s)",
             m.rank,
             m.score,
             m.round.map(|r| r.to_string()).unwrap_or("-".into()),
             m.attacker_name,
+            m.title,
             m.start_tick,
             m.end_tick,
             secs
         );
+        if let Some(c) = &m.clutch {
+            println!(
+                "     {} from tick {}, {} kill{} while alone",
+                c.label(),
+                c.start_tick,
+                c.kills,
+                if c.kills == 1 { "" } else { "s" }
+            );
+        }
         for k in &m.kills {
             let victim = tl.player(k.victim).map(|p| p.name.as_str()).unwrap_or("?");
             let opt =
@@ -259,18 +302,30 @@ fn print_moments(tl: &Timeline, moments: &[Moment], top: usize) {
                 k.tags.join(", ")
             );
             println!(
-                "        move {:.2} react {:.2} aim {:.2} finish {:.2} = {}",
+                "        move {:.2} react {:.2} aim {:.2} finish {:.2} = {}{}",
                 k.breakdown.movement,
                 k.breakdown.reaction,
                 k.breakdown.aim,
                 k.breakdown.finish,
-                k.score
+                k.score,
+                if k.good_shot {
+                    "  (good shot: victim POV)"
+                } else {
+                    ""
+                }
             );
         }
         let povs: Vec<String> = m
             .povs
             .iter()
-            .map(|p| format!("{} ({:?})", p.name, p.role))
+            .map(|p| {
+                format!(
+                    "{} ({:?}, {:.1}s)",
+                    p.name,
+                    p.role,
+                    tl.seconds((p.end_tick - p.start_tick) as f32)
+                )
+            })
             .collect();
         println!("     record POVs: {}\n", povs.join(", "));
     }
