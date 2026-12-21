@@ -1,0 +1,827 @@
+//! The desktop app: open a demo, pick a player, look through the ranked
+//! peeks and export a recording plan.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+
+use eframe::egui::{self, Align, Layout, RichText, ScrollArea, Sense, UiBuilder};
+
+use cs2_clipper::config::Settings;
+use cs2_clipper::detect::{KillAnalysis, Moment, PovRole, find_moments};
+use cs2_clipper::model::{PlayerInfo, Slot, Timeline};
+use cs2_clipper::parse;
+use cs2_clipper::plan::{ClipPlan, RecordingPlan, build_plan};
+
+use crate::theme::{self, ACCENT, CARD, GREEN, LINE, MUTED, RED};
+
+pub struct Demo {
+    pub path: PathBuf,
+    pub tl: Arc<Timeline>,
+    /// Players with their kill count, most kills first.
+    pub players: Vec<(PlayerInfo, usize)>,
+}
+
+struct Loading {
+    path: PathBuf,
+    rx: Receiver<anyhow::Result<Timeline>>,
+}
+
+#[derive(Default)]
+pub struct ClipperApp {
+    pub settings: Settings,
+    pub settings_path: Option<PathBuf>,
+    pub demo: Option<Demo>,
+    loading: Option<Loading>,
+    pub player: Option<Slot>,
+    pub include_non_peeks: bool,
+    pub moments: Vec<Moment>,
+    /// Index into `moments`.
+    pub selected: Option<usize>,
+    /// Ranks picked for export.
+    pub marked: BTreeSet<usize>,
+    /// Demo path as CS2 on the gaming PC sees it.
+    pub pc_path: String,
+    pub status: Option<(String, bool)>,
+}
+
+impl ClipperApp {
+    pub fn new(settings: Settings, settings_path: Option<PathBuf>) -> Self {
+        ClipperApp {
+            settings,
+            settings_path,
+            ..Default::default()
+        }
+    }
+
+    /// Start reading a demo in the background.
+    pub fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        let p = path.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(parse::parse_file(&p));
+            ctx.request_repaint();
+        });
+        self.status = None;
+        self.loading = Some(Loading { path, rx });
+    }
+
+    /// Read a demo on this thread (used by the tests).
+    #[cfg(test)]
+    pub fn open_blocking(&mut self, path: &Path) -> anyhow::Result<()> {
+        let tl = parse::parse_file(path)?;
+        self.set_demo(path.to_path_buf(), tl);
+        Ok(())
+    }
+
+    fn set_demo(&mut self, path: PathBuf, tl: Timeline) {
+        let mut players: Vec<(PlayerInfo, usize)> = tl
+            .players
+            .iter()
+            .map(|p| {
+                let kills = tl
+                    .kills
+                    .iter()
+                    .filter(|k| k.attacker == p.slot && k.victim != p.slot)
+                    .count();
+                (p.clone(), kills)
+            })
+            .collect();
+        players.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.name.cmp(&b.0.name)));
+        self.pc_path = path.display().to_string();
+        self.demo = Some(Demo {
+            path,
+            tl: Arc::new(tl),
+            players,
+        });
+        self.player = None;
+        self.recompute();
+    }
+
+    pub fn recompute(&mut self) {
+        let Some(demo) = &self.demo else {
+            self.moments.clear();
+            return;
+        };
+        let mut cfg = self.settings.detect.clone();
+        cfg.include_non_peeks |= self.include_non_peeks;
+        self.moments = find_moments(&demo.tl, &cfg, self.player);
+        self.selected = (!self.moments.is_empty()).then_some(0);
+        self.marked.clear();
+    }
+
+    fn poll_loading(&mut self) {
+        let Some(loading) = &self.loading else {
+            return;
+        };
+        let Ok(result) = loading.rx.try_recv() else {
+            return;
+        };
+        let path = loading.path.clone();
+        self.loading = None;
+        match result {
+            Ok(tl) => self.set_demo(path, tl),
+            Err(e) => {
+                self.status = Some((format!("Could not read {}: {e:#}", path.display()), true))
+            }
+        }
+    }
+
+    fn plan_for(&self, moments: &[Moment]) -> Option<RecordingPlan> {
+        let demo = self.demo.as_ref()?;
+        Some(build_plan(
+            &demo.tl,
+            moments,
+            &self.pc_path,
+            &self.settings.record,
+        ))
+    }
+
+    fn marked_moments(&self) -> Vec<Moment> {
+        self.moments
+            .iter()
+            .filter(|m| self.marked.contains(&m.rank))
+            .cloned()
+            .collect()
+    }
+
+    fn pick_demo(&mut self, ctx: &egui::Context) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Open a CS2 demo")
+            .add_filter("CS2 demo", &["dem", "gz", "bz2"])
+            .pick_file()
+        {
+            self.open(path, ctx);
+        }
+    }
+
+    fn pick_settings(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Load settings")
+            .add_filter("TOML", &["toml"])
+            .pick_file()
+        else {
+            return;
+        };
+        match Settings::load(&path) {
+            Ok(s) => {
+                self.settings = s;
+                self.settings_path = Some(path);
+                self.recompute();
+                self.status = Some(("Settings loaded".into(), false));
+            }
+            Err(e) => self.status = Some((format!("{e:#}"), true)),
+        }
+    }
+
+    fn save_plan(&mut self, moments: Vec<Moment>) {
+        let Some(plan) = self.plan_for(&moments) else {
+            return;
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Save recording plan")
+            .set_file_name("plan.json")
+            .add_filter("JSON", &["json"])
+            .save_file()
+        else {
+            return;
+        };
+        let result = serde_json::to_string_pretty(&plan)
+            .map_err(anyhow::Error::from)
+            .and_then(|json| std::fs::write(&path, json).map_err(Into::into));
+        self.status = Some(match result {
+            Ok(()) => (
+                format!("Saved {} clip(s) to {}", plan.clips.len(), path.display()),
+                false,
+            ),
+            Err(e) => (format!("Could not save: {e:#}"), true),
+        });
+    }
+
+    fn copy(&mut self, ctx: &egui::Context, text: String, what: &str) {
+        ctx.copy_text(text);
+        self.status = Some((format!("Copied {what}"), false));
+    }
+
+    /// Draw the whole window.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        self.poll_loading();
+        let ctx = ui.ctx().clone();
+
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        if let Some(path) = dropped.into_iter().next() {
+            self.open(path, &ctx);
+        }
+
+        egui::Panel::top("top")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::symmetric(14, 10)),
+            )
+            .show(ui, |ui| self.top_bar(ui));
+
+        egui::Panel::bottom("status")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::symmetric(14, 5)),
+            )
+            .show(ui, |ui| self.status_bar(ui));
+
+        if self.demo.is_some() {
+            egui::Panel::left("filters")
+                .default_size(250.0)
+                .min_size(200.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::PANEL)
+                        .inner_margin(egui::Margin::same(12)),
+                )
+                .show(ui, |ui| self.filters(ui));
+            egui::Panel::right("detail")
+                .default_size(460.0)
+                .min_size(340.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::PANEL)
+                        .inner_margin(egui::Margin::same(14)),
+                )
+                .show(ui, |ui| self.detail(ui));
+        }
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::same(12)),
+            )
+            .show(ui, |ui| {
+                if self.demo.is_some() {
+                    self.moment_list(ui);
+                } else {
+                    self.empty_state(ui);
+                }
+            });
+
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let rect = ctx.content_rect();
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("drop"),
+            ));
+            painter.rect_filled(rect, 0.0, theme::BG.gamma_multiply(0.85));
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Drop the demo to open it",
+                egui::FontId::proportional(24.0),
+                ACCENT,
+            );
+        }
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("cs2clip").size(18.0).strong().color(ACCENT));
+            ui.add_space(8.0);
+            if ui.button("Open demo…").clicked() {
+                let ctx = ui.ctx().clone();
+                self.pick_demo(&ctx);
+            }
+            if let Some(l) = &self.loading {
+                ui.spinner();
+                ui.label(RichText::new(format!("Reading {}", file_name(&l.path))).color(MUTED));
+            } else if let Some(d) = &self.demo {
+                ui.add_space(6.0);
+                ui.label(RichText::new(file_name(&d.path)).strong());
+                ui.label(
+                    RichText::new(format!(
+                        "{}  ·  {} rounds  ·  {} kills  ·  {:.0} tick",
+                        d.tl.map,
+                        d.tl.rounds.len(),
+                        d.tl.kills.len(),
+                        d.tl.tick_rate
+                    ))
+                    .color(MUTED),
+                );
+            }
+        });
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| match &self.status {
+            Some((text, true)) => {
+                ui.label(RichText::new(text).small().color(RED));
+            }
+            Some((text, false)) => {
+                ui.label(RichText::new(text).small().color(GREEN));
+            }
+            None => {
+                let settings = match &self.settings_path {
+                    Some(p) => format!("Settings: {}", p.display()),
+                    None => "Default settings".into(),
+                };
+                ui.label(RichText::new(settings).small().color(MUTED));
+            }
+        });
+    }
+
+    fn empty_state(&mut self, ui: &mut egui::Ui) {
+        ui.with_layout(Layout::top_down(Align::Center), |ui| {
+            ui.add_space((ui.available_height() * 0.3).max(20.0));
+            ui.label(RichText::new("Open a CS2 demo").size(26.0).strong());
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Drag a .dem, .dem.gz or .dem.bz2 file onto this window, or pick one.",
+                )
+                .color(MUTED),
+            );
+            ui.add_space(14.0);
+            let open = egui::Button::new(RichText::new("Choose a demo file").size(16.0))
+                .fill(ACCENT.gamma_multiply(0.85))
+                .min_size(egui::vec2(220.0, 40.0));
+            if ui.add(open).clicked() {
+                let ctx = ui.ctx().clone();
+                self.pick_demo(&ctx);
+            }
+            ui.add_space(24.0);
+            ui.label(
+                RichText::new(
+                    "The app ranks every gun kill by how the peek looked: movement, \
+                     reaction, crosshair placement and the finish.",
+                )
+                .small()
+                .color(MUTED),
+            );
+        });
+    }
+
+    fn filters(&mut self, ui: &mut egui::Ui) {
+        let Some(demo) = &self.demo else { return };
+        let mut new_player = self.player;
+        let total_kills = demo.tl.kills.len();
+        let players = demo.players.clone();
+
+        theme::section(ui, "Player");
+        ScrollArea::vertical()
+            .id_salt("players")
+            .max_height(ui.available_height() * 0.55)
+            .show(ui, |ui| {
+                if player_row(ui, self.player.is_none(), "Everyone", total_kills) {
+                    new_player = None;
+                }
+                for (p, kills) in &players {
+                    if player_row(ui, self.player == Some(p.slot), &p.name, *kills) {
+                        new_player = Some(p.slot);
+                    }
+                }
+            });
+        if new_player != self.player {
+            self.player = new_player;
+            self.recompute();
+        }
+
+        theme::section(ui, "Filter");
+        if ui
+            .checkbox(
+                &mut self.include_non_peeks,
+                "Show kills that were not peeks",
+            )
+            .changed()
+        {
+            self.recompute();
+        }
+
+        theme::section(ui, "Demo path on the gaming PC");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.pc_path)
+                .desired_width(f32::INFINITY)
+                .hint_text(r"C:\demos\match.dem"),
+        );
+        ui.label(
+            RichText::new("Used in the playdemo command of the recording plan.")
+                .small()
+                .color(MUTED),
+        );
+
+        theme::section(ui, "Settings");
+        ui.horizontal(|ui| {
+            if ui.button("Load clipper.toml…").clicked() {
+                self.pick_settings();
+            }
+            if self.settings_path.is_some() && ui.button("Reset").clicked() {
+                self.settings = Settings::default();
+                self.settings_path = None;
+                self.recompute();
+            }
+        });
+    }
+
+    fn moment_list(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{} moments", self.moments.len()))
+                    .size(18.0)
+                    .strong(),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let n = self.marked.len();
+                let save = egui::Button::new(format!("Save plan ({n})")).fill(if n > 0 {
+                    ACCENT.gamma_multiply(0.8)
+                } else {
+                    CARD
+                });
+                if ui
+                    .add_enabled(n > 0, save)
+                    .on_disabled_hover_text("Tick some moments first")
+                    .clicked()
+                {
+                    let m = self.marked_moments();
+                    self.save_plan(m);
+                }
+                if n > 0 && ui.button("Clear").clicked() {
+                    self.marked.clear();
+                }
+                if ui.button("Tick top 5").clicked() {
+                    self.marked = self.moments.iter().take(5).map(|m| m.rank).collect();
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        if self.moments.is_empty() {
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("No peeks found").size(18.0));
+                ui.label(
+                    RichText::new("Pick another player or show kills that were not peeks.")
+                        .color(MUTED),
+                );
+            });
+            return;
+        }
+
+        let Some(demo) = &self.demo else { return };
+        let tl = demo.tl.clone();
+        let mut clicked = None;
+        let mut toggled = None;
+        ScrollArea::vertical()
+            .id_salt("moments")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (i, m) in self.moments.iter().enumerate() {
+                    let marked = self.marked.contains(&m.rank);
+                    let (card, tick) = moment_card(ui, &tl, m, self.selected == Some(i), marked);
+                    if card {
+                        clicked = Some(i);
+                    }
+                    if tick {
+                        toggled = Some(m.rank);
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+        if let Some(i) = clicked {
+            self.selected = Some(i);
+        }
+        if let Some(rank) = toggled
+            && !self.marked.remove(&rank)
+        {
+            self.marked.insert(rank);
+        }
+    }
+
+    fn detail(&mut self, ui: &mut egui::Ui) {
+        let Some(m) = self.selected.and_then(|i| self.moments.get(i)).cloned() else {
+            ui.label(RichText::new("Pick a moment on the left.").color(MUTED));
+            return;
+        };
+        let Some(demo) = &self.demo else { return };
+        let tl = demo.tl.clone();
+        let plan = self.plan_for(std::slice::from_ref(&m));
+        let ctx = ui.ctx().clone();
+        let mut copy: Option<(String, &'static str)> = None;
+        let mut save = false;
+
+        ScrollArea::vertical()
+            .id_salt("detail")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    theme::score_badge(ui, m.score, egui::vec2(64.0, 52.0), 26.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!("#{}  {}", m.rank, m.attacker_name))
+                                .size(19.0)
+                                .strong(),
+                        );
+                        let secs = tl.seconds((m.end_tick - m.start_tick) as f32);
+                        ui.label(
+                            RichText::new(format!(
+                                "Round {}  ·  ticks {} to {}  ·  {:.1} s",
+                                m.round.map_or("?".into(), |r| r.to_string()),
+                                m.start_tick,
+                                m.end_tick,
+                                secs
+                            ))
+                            .color(MUTED),
+                        );
+                    });
+                });
+                if m.kills.len() > 1 {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} kills: best kill plus {:.0} points for each extra kill",
+                            m.kills.len(),
+                            self.settings.detect.multikill_bonus
+                        ))
+                        .small()
+                        .color(MUTED),
+                    );
+                }
+
+                for k in &m.kills {
+                    ui.add_space(8.0);
+                    kill_block(ui, &tl, k, &self.settings);
+                }
+
+                if let Some(plan) = &plan
+                    && let Some(clip) = plan.clips.first()
+                {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    theme::section(ui, "Recording plan");
+                    if let Some(c) = recording_block(ui, &plan.load_console, clip) {
+                        copy = Some(c);
+                    }
+                    ui.add_space(8.0);
+                    if ui.button("Save this moment as plan.json…").clicked() {
+                        save = true;
+                    }
+                }
+            });
+
+        if let Some((text, what)) = copy {
+            self.copy(&ctx, text, what);
+        }
+        if save {
+            self.save_plan(vec![m]);
+        }
+    }
+}
+
+impl eframe::App for ClipperApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.display().to_string())
+}
+
+fn player_row(ui: &mut egui::Ui, selected: bool, name: &str, kills: usize) -> bool {
+    let w = ui.available_width();
+    ui.add(
+        egui::Button::selectable(selected, name)
+            .truncate()
+            .right_text(RichText::new(kills.to_string()).color(MUTED))
+            .min_size(egui::vec2(w, 26.0)),
+    )
+    .clicked()
+}
+
+/// One row in the moment list. Returns (card clicked, tick box toggled).
+fn moment_card(
+    ui: &mut egui::Ui,
+    tl: &Timeline,
+    m: &Moment,
+    selected: bool,
+    marked: bool,
+) -> (bool, bool) {
+    let id = ui.scope_id().with(("card", m.rank));
+    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let mut toggled = false;
+    let resp = ui
+        .scope_builder(
+            UiBuilder::new()
+                .scope_id(id)
+                .sense(Sense::click())
+                .accessibility_label(format!("Moment {}", m.rank)),
+            |ui| {
+                theme::card_frame(selected, hovered).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        theme::score_badge(ui, m.score, egui::vec2(52.0, 44.0), 20.0);
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(format!("#{}", m.rank)).color(MUTED));
+                                ui.label(RichText::new(&m.attacker_name).strong());
+                                if m.kills.len() > 1 {
+                                    theme::chip(ui, &format!("{}k", m.kills.len()), ACCENT);
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let mut on = marked;
+                                    if ui
+                                        .checkbox(&mut on, "")
+                                        .on_hover_text("Include in the saved plan")
+                                        .changed()
+                                    {
+                                        toggled = true;
+                                    }
+                                    if let Some(r) = m.round {
+                                        ui.label(RichText::new(format!("R{r}")).color(MUTED));
+                                    }
+                                });
+                            });
+                            let victims: Vec<&str> = m
+                                .kills
+                                .iter()
+                                .map(|k| tl.player(k.victim).map_or("?", |p| p.name.as_str()))
+                                .collect();
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}  ·  {}",
+                                    m.kills[0].weapon,
+                                    victims.join(", ")
+                                ))
+                                .color(MUTED),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let mut tags: Vec<&str> = Vec::new();
+                                for k in &m.kills {
+                                    for t in &k.tags {
+                                        if !tags.contains(&t.as_str()) {
+                                            tags.push(t);
+                                        }
+                                    }
+                                }
+                                for t in tags {
+                                    theme::chip(ui, t, theme::tag_color(t));
+                                }
+                            });
+                        });
+                    });
+                });
+            },
+        )
+        .response;
+    (resp.clicked() && !toggled, toggled)
+}
+
+fn kill_block(ui: &mut egui::Ui, tl: &Timeline, k: &KillAnalysis, settings: &Settings) {
+    let victim = tl.player(k.victim).map_or("?", |p| p.name.as_str());
+    egui::Frame::new()
+        .fill(CARD)
+        .stroke(egui::Stroke::new(1.0, LINE))
+        .corner_radius(10)
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Killed {victim}")).strong());
+                ui.label(RichText::new(&k.weapon).color(MUTED));
+                if k.headshot {
+                    theme::chip(ui, "HS", ACCENT);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{:.1}", k.score))
+                            .strong()
+                            .color(theme::score_color(k.score)),
+                    );
+                    ui.label(
+                        RichText::new(format!("tick {}", k.tick))
+                            .small()
+                            .color(MUTED),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+            let w = &settings.detect.weights;
+            let sum = (w.movement + w.reaction + w.aim + w.finish).max(f32::EPSILON);
+            theme::meter(ui, "Movement", k.breakdown.movement, w.movement / sum);
+            theme::meter(ui, "Reaction", k.breakdown.reaction, w.reaction / sum);
+            theme::meter(ui, "Aim", k.breakdown.aim, w.aim / sum);
+            theme::meter(ui, "Finish", k.breakdown.finish, w.finish / sum);
+            ui.add_space(6.0);
+
+            let ms = |v: Option<f32>| v.map_or("n/a".to_string(), |x| format!("{x:.0} ms"));
+            let deg = |v: Option<f32>| v.map_or("n/a".to_string(), |x| format!("{x:.1}°"));
+            let reaction = match (k.reaction_ms, k.prefire) {
+                (_, true) => "pre-fired".to_string(),
+                (Some(x), _) if !k.reaction_trusted => format!("{x:.0} ms (too fast to trust)"),
+                (v, _) => ms(v),
+            };
+            egui::Grid::new(("stats", k.tick, k.victim))
+                .num_columns(4)
+                .spacing([14.0, 4.0])
+                .show(ui, |ui| {
+                    stat(ui, "Top speed", &format!("{:.0} u/s", k.peak_speed));
+                    stat(ui, "Speed at shot", &format!("{:.0} u/s", k.shot_speed));
+                    ui.end_row();
+                    stat(ui, "Stop", &ms(k.stop_ms));
+                    stat(ui, "Travel", &format!("{:.0} units", k.travel));
+                    ui.end_row();
+                    stat(ui, "Reaction", &reaction);
+                    stat(ui, "Shots", &k.shots.to_string());
+                    ui.end_row();
+                    stat(ui, "Crosshair off", &deg(k.aim_error_deg));
+                    stat(ui, "Flick", &deg(k.flick_deg));
+                    ui.end_row();
+                });
+            if !k.tags.is_empty() {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for t in &k.tags {
+                        theme::chip(ui, t, theme::tag_color(t));
+                    }
+                });
+            }
+        });
+}
+
+fn stat(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.label(RichText::new(label).color(MUTED));
+    ui.label(RichText::new(value).strong());
+}
+
+/// Console commands and ffmpeg lines for one clip. Returns text to copy.
+fn recording_block(
+    ui: &mut egui::Ui,
+    load: &[String],
+    clip: &ClipPlan,
+) -> Option<(String, &'static str)> {
+    let mut copy = None;
+    if code_box(ui, "Load the demo", &load.join("\n")) {
+        copy = Some((load.join("\n"), "the load command"));
+    }
+    for pov in &clip.povs {
+        let role = match pov.role {
+            PovRole::Killer => ("Killer POV", GREEN),
+            PovRole::Victim => ("Victim POV", RED),
+        };
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            theme::chip(ui, role.0, role.1);
+            ui.label(RichText::new(&pov.name).strong());
+            ui.label(
+                RichText::new(format!("{:.1} s  ·  {}", pov.seconds, pov.file))
+                    .small()
+                    .color(MUTED),
+            );
+        });
+        let text = pov.console.join("\n");
+        if code_box(ui, "Console", &text) {
+            copy = Some((text, "the console commands"));
+        }
+    }
+    ui.add_space(6.0);
+    if let Some(sbs) = &clip.ffmpeg_side_by_side
+        && code_box(ui, "ffmpeg: side by side", sbs)
+    {
+        copy = Some((sbs.clone(), "the ffmpeg command"));
+    }
+    if code_box(ui, "ffmpeg: one after another", &clip.ffmpeg_sequence) {
+        copy = Some((clip.ffmpeg_sequence.clone(), "the ffmpeg command"));
+    }
+    copy
+}
+
+/// Read-only code block with a Copy button. Returns true when Copy was pressed.
+fn code_box(ui: &mut egui::Ui, title: &str, text: &str) -> bool {
+    let mut pressed = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).small().color(MUTED));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            pressed = ui.small_button("Copy").clicked();
+        });
+    });
+    egui::Frame::new()
+        .fill(theme::BG)
+        .stroke(egui::Stroke::new(1.0, LINE))
+        .corner_radius(6)
+        .inner_margin(8)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(RichText::new(text).monospace()).wrap());
+        });
+    pressed
+}
+
+#[cfg(test)]
+mod tests;

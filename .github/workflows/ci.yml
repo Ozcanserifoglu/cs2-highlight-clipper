@@ -37,6 +37,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --all-features
+      - name: cli builds without the gui
+        run: cargo check --no-default-features --bins
 
   windows:
     name: build (windows)
