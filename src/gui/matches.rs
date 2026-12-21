@@ -10,6 +10,7 @@ use eframe::egui::{self, Align, Layout, RichText, ScrollArea};
 
 use cs2_clipper::best::{self, Candidate};
 use cs2_clipper::config::Settings;
+use cs2_clipper::fetch::account::steam_relay;
 use cs2_clipper::fetch::gc::SavedReply;
 use cs2_clipper::fetch::net::UreqHttp;
 use cs2_clipper::fetch::steam_login;
@@ -494,8 +495,9 @@ impl MatchesView {
 
     fn form(&mut self, ui: &mut egui::Ui, settings: &Settings) {
         let a = &self.account;
+        let relay = steam_relay().is_some();
         let done = [
-            !a.steam_api_key.trim().is_empty(),
+            relay || !a.steam_api_key.trim().is_empty(),
             !a.steamid.trim().is_empty(),
             !a.auth_code.trim().is_empty(),
             !a.last_share_code.trim().is_empty(),
@@ -527,14 +529,16 @@ impl MatchesView {
             .color(MUTED),
         );
         ui.add_space(8.0);
-        field(
-            ui,
-            (1, done[0]),
-            "Steam Web API key",
-            &mut self.account.steam_api_key,
-            true,
-            "Make one at steamcommunity.com/dev/apikey (any domain name works).",
-        );
+        if !relay {
+            field(
+                ui,
+                (1, done[0]),
+                "Steam Web API key",
+                &mut self.account.steam_api_key,
+                true,
+                "Make one at steamcommunity.com/dev/apikey (any domain name works).",
+            );
+        }
         if ui
             .add_enabled(
                 !self.busy(),

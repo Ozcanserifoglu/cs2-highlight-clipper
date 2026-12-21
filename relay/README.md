@@ -1,0 +1,15 @@
+# Steam relay
+
+A Cloudflare Worker that lets CS Clipper ask Steam for new matches without each player making a Steam Web API key. It holds one key, takes the SteamID, match history code and last share code from the app, passes them to `GetNextMatchSharingCode`, and returns Steam's answer unchanged. It keeps and logs nothing.
+
+`GET /v1/next-code?steamid=…&steamidkey=…&knowncode=…` answers like the Steam call. `GET /health` answers `{"ok":true}`.
+
+## Deploying
+
+The `relay` workflow deploys it on every change under `relay/`, once the repository has three secrets:
+
+- `CLOUDFLARE_API_TOKEN`: a Cloudflare API token made from the "Edit Cloudflare Workers" template
+- `CLOUDFLARE_ACCOUNT_ID`: shown on the Workers page of the Cloudflare dashboard
+- `STEAM_API_KEY`: a key from <https://steamcommunity.com/dev/apikey>
+
+Then set the repository variable `STEAM_RELAY_URL` to the worker's address (for example `https://csclipper-steam.<account>.workers.dev`). Release builds read it, and the app stops asking players for an API key.

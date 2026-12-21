@@ -10,6 +10,7 @@ use crate::config::Settings;
 use crate::detect::find_moments;
 use crate::download::decode_share_code;
 use crate::fetch::account::Account;
+use crate::fetch::account::steam_relay;
 use crate::fetch::gc::{MatchLookup, demo_file_name, find_replay};
 use crate::fetch::library::{Entry, Library, Source, Status, Summary};
 use crate::fetch::net::{Http, read_text};
@@ -147,6 +148,7 @@ pub fn check_steam(ctx: &mut Ctx) -> Result<Report> {
         bail!("fill in first: {}", missing.join(", "));
     }
     let steamid = account.steamid64()?;
+    let relay = steam_relay();
     decode_share_code(&account.last_share_code)
         .context("the last share code does not look like CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx")?;
     let mut lib = Library::load(ctx.dir)?;
@@ -157,6 +159,7 @@ pub fn check_steam(ctx: &mut Ctx) -> Result<Report> {
         ctx.http,
         &ScanRequest {
             api_key: &account.steam_api_key,
+            relay: relay.as_deref(),
             steamid,
             auth_code: &account.auth_code,
             known_code: &account.last_share_code,

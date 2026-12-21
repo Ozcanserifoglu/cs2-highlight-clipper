@@ -41,6 +41,17 @@ pub fn app_dir() -> PathBuf {
     }
 }
 
+/// The CS Clipper relay that asks Steam with its own API key, so players
+/// need none. `CS2CLIP_STEAM_RELAY` at run time wins over the address built
+/// into release builds (the repository variable `STEAM_RELAY_URL`).
+pub fn steam_relay() -> Option<String> {
+    std::env::var("CS2CLIP_STEAM_RELAY")
+        .ok()
+        .or_else(|| option_env!("CS2CLIP_STEAM_RELAY").map(str::to_string))
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://127.0.0.1"))
+}
+
 /// The user's Downloads folder, the usual place FACEIT demos land.
 pub fn downloads_dir() -> PathBuf {
     let home = std::env::var_os("USERPROFILE")
@@ -153,7 +164,7 @@ impl Account {
     /// Fields still missing before a Steam check can run.
     pub fn missing_for_steam(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
-        if self.steam_api_key.trim().is_empty() {
+        if self.steam_api_key.trim().is_empty() && steam_relay().is_none() {
             out.push("Steam Web API key");
         }
         if self.steamid.trim().is_empty() {

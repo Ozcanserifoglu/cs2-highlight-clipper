@@ -101,6 +101,17 @@ pub fn next_code_url(api_key: &str, steamid: u64, auth_code: &str, known_code: &
     )
 }
 
+/// The same call through the CS Clipper relay, which adds its own API key.
+pub fn relay_next_code_url(relay: &str, steamid: u64, auth_code: &str, known_code: &str) -> String {
+    format!(
+        "{}/v1/next-code?steamid={}&steamidkey={}&knowncode={}",
+        relay.trim_end_matches('/'),
+        steamid,
+        enc(auth_code),
+        enc(known_code)
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NextCode {
     /// A newer match exists.

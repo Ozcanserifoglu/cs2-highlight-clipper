@@ -39,6 +39,10 @@ jobs:
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           echo "ASSET=cs2clip-$TAG-windows-x64.exe" >> "$GITHUB_ENV"
       - run: cargo build --release --all-features
+        env:
+          # The Steam relay address (repository variable). Empty: the app
+          # asks players for their own Steam Web API key.
+          CS2CLIP_STEAM_RELAY: ${{ vars.STEAM_RELAY_URL }}
       - run: cargo test --release --all-features --lib
       - name: copy the program
         shell: bash

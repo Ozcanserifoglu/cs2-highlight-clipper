@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 
-use crate::download::{NextCode, next_code_url, parse_next_code};
+use crate::download::{NextCode, next_code_url, parse_next_code, relay_next_code_url};
 use crate::fetch::net::{Http, read_text};
 use crate::fetch::redact;
 
@@ -56,7 +56,10 @@ pub struct Scan {
 }
 
 pub struct ScanRequest<'a> {
+    /// Empty: go through `relay`.
     pub api_key: &'a str,
+    /// The CS Clipper relay, used when there is no API key.
+    pub relay: Option<&'a str>,
     pub steamid: u64,
     pub auth_code: &'a str,
     pub known_code: &'a str,
@@ -81,7 +84,10 @@ pub fn scan_new_codes(http: &dyn Http, req: &ScanRequest) -> Result<Scan> {
         if !codes.is_empty() && !req.pause.is_zero() {
             std::thread::sleep(req.pause);
         }
-        let url = next_code_url(req.api_key, req.steamid, req.auth_code, &known);
+        let url = match req.relay.filter(|_| req.api_key.trim().is_empty()) {
+            Some(relay) => relay_next_code_url(relay, req.steamid, req.auth_code, &known),
+            None => next_code_url(req.api_key, req.steamid, req.auth_code, &known),
+        };
         let (status, body) = http.get(&url).map_err(|e| {
             anyhow!(
                 "could not reach the Steam Web API: {}",
@@ -161,6 +167,7 @@ pub(crate) mod tests {
     fn req(max: usize) -> ScanRequest<'static> {
         ScanRequest {
             api_key: "SECRETKEY123",
+            relay: None,
             steamid: 76561198000000001,
             auth_code: "AAAA-BBBBB-CCCC",
             known_code: "CSGO-aaaaa-aaaaa-aaaaa-aaaaa-aaaaa",

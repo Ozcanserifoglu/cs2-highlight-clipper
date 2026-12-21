@@ -1,0 +1,7 @@
+name = "csclipper-steam"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# The Steam Web API key is a secret, set with `wrangler secret put STEAM_API_KEY`
+# or by the deploy workflow from the repository secret of the same name.
