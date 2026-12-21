@@ -77,8 +77,8 @@ export const steps = [
 ];
 
 export const compare = {
-  columns: ["Cloud clip services", "Live recorders", "cs2clip"],
-  short: ["Cloud", "Live", "cs2clip"],
+  columns: ["Cloud clip services", "Live recorders", "CS Clipper"],
+  short: ["Cloud", "Live", "CS Clipper"],
   rows: [
     ["Where it runs", "Their servers, after you link your account", "Your PC, during the match", "Your PC, after the match"],
     ["Whose view", "Usually yours; some also offer the enemy's", "Only what was on your screen", "Any player in the match, killer and victim"],
@@ -144,7 +144,7 @@ export const faq = [
     q: "Can this get me VAC banned?",
     a: (
       <p>
-        cs2clip does not run during your matches and never reads or changes the game's memory. It works with demo files
+        CS Clipper does not run during your matches and never reads or changes the game's memory. It works with demo files
         after the match. To record, it plays a demo in CS2 and sends console commands over the port that the{" "}
         <code>-netconport</code> launch option opens, the same commands you could type yourself.
       </p>
@@ -169,7 +169,7 @@ export const faq = [
     q: "Does it work with FACEIT demos?",
     a: (
       <p>
-        Yes. FACEIT has closed its download API to new apps, so cs2clip cannot fetch the demo on its own. Turn on the watched
+        Yes. FACEIT has closed its download API to new apps, so CS Clipper cannot fetch the demo on its own. Turn on the watched
         folder in the app, then press Watch Demo in the FACEIT match room. The download is picked up, unpacked and analysed as
         soon as it lands. Any <code>.dem</code>, <code>.dem.gz</code>, <code>.dem.zst</code> or <code>.dem.bz2</code> file
         works the same way.
@@ -209,6 +209,6 @@ export const faq = [
   },
   {
     q: "What does it cost?",
-    a: <p>Nothing. cs2clip is free and open source under the MIT license.</p>,
+    a: <p>Nothing. CS Clipper is free and open source under the MIT license.</p>,
   },
 ];

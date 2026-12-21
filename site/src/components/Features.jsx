@@ -25,7 +25,7 @@ export default function Features() {
       <div className="wrap split">
         <div>
           <h2>It knows a clutch from a lucky spray</h2>
-          <p>Most clip tools fire on simple rules: three kills, a headshot, a knife. cs2clip looks at how the kill happened.</p>
+          <p>Most clip tools fire on simple rules: three kills, a headshot, a knife. CS Clipper looks at how the kill happened.</p>
           <p>
             For a peek it measures how fast you swung out, whether you stopped in time to shoot straight, how long you took to
             react once the enemy was visible, and where your crosshair sat. A one tap after a clean counter strafe ranks above

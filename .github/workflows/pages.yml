@@ -44,8 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - id: pages
-        if: needs.check.outputs.enabled == 'true'
+      - if: needs.check.outputs.enabled == 'true'
         uses: actions/configure-pages@v5
       - uses: actions/setup-node@v5
         with:
@@ -58,7 +57,7 @@ jobs:
           npm ci
           npm run build
         env:
-          SITE_URL: ${{ steps.pages.outputs.base_url && format('{0}/', steps.pages.outputs.base_url) || '' }}
+          SITE_URL: https://csclipper.com/
       - if: needs.check.outputs.enabled == 'true'
         uses: actions/upload-pages-artifact@v4
         with:

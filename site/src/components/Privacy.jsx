@@ -5,7 +5,7 @@ export default function Privacy() {
     <section className="band privacy" id="privacy">
       <div className="wrap">
         <h2>Your keys stay on your PC</h2>
-        <p>cs2clip has no server and no account. It does not send your demos, clips or settings anywhere.</p>
+        <p>CS Clipper has no server and no account. It does not send your demos, clips or settings anywhere.</p>
         <div className="cols">
           <div>
             <h3>Steam details</h3>

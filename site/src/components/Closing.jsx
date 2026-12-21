@@ -23,7 +23,7 @@ export function Footer() {
     <footer className="band foot">
       <div className="wrap">
         <p>
-          cs2clip is free software under the MIT license. <a href={REPO_URL}>GitHub</a> ·{" "}
+          CS Clipper is free software under the MIT license. <a href={REPO_URL}>GitHub</a> ·{" "}
           <a href={`${REPO_URL}/releases`}>Releases</a> · <a href={`${REPO_URL}/issues`}>Report a problem</a>
         </p>
         <p>Not affiliated with Valve. Counter-Strike is a trademark of Valve Corporation.</p>

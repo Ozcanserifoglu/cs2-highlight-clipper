@@ -6,7 +6,7 @@ import { defineConfig } from "vite";
 // workflow takes it from the repository's Pages settings, so it follows a
 // custom domain once one is set there. It ends up in the canonical link, the
 // social preview tags, robots.txt and sitemap.xml.
-let siteUrl = process.env.SITE_URL || "https://ozcanserifoglu.github.io/cs2-highlight-clipper/";
+let siteUrl = process.env.SITE_URL || "https://csclipper.com/";
 if (!siteUrl.endsWith("/")) siteUrl += "/";
 
 // The screenshot is the one the README shows, so the two never drift apart.
