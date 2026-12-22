@@ -15,7 +15,7 @@ export default function Privacy() {
               the code and strips it from error messages. You can revoke it on Steam at any time.
             </p>
             <p>
-              Steam only answers that question to someone with a Web API key. A small CS Clipper server holds one so
+              Steam only answers these match lookups if they carry a Web API key. A small CS Clipper server holds one so
               that you do not have to make your own. It passes your SteamID, match history code and last share code to
               Steam, returns the answer and stores nothing. Its{" "}
               <a href={`${REPO_URL}/tree/main/relay`}>code is public</a> too.
