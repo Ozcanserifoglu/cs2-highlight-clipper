@@ -81,7 +81,9 @@ There is nothing to install. The first time you record, the app downloads ffmpeg
 
 Then open a demo, tick moments and press **Record**. Progress shows in the status bar. When the last view is done, the videos are in the folder set under **Videos go to** (by default `%APPDATA%\cs2clip\clips`); **Open the videos folder** shows it in Explorer.
 
-The app sends the demo once CS2's main menu is up, and jumps to the first moment only after CS2 says the demo has loaded. A jump during loading crashes CS2 with `CopyNewEntity: invalid class index`. Before each view it waits until CS2 reports the end of the jump, so a slow first start or a long jump does not cut a clip short. If CS2 does crash, the app stops and shows what CS2 said. Everything sent to CS2 and printed back is kept in `cs2-console.log` in the videos folder.
+The app sends the demo once CS2's main menu is up, and jumps to the first moment only after CS2 says the demo has loaded. A jump during loading crashes CS2 with `CopyNewEntity: invalid class index`. Before each view it waits until CS2 reports the end of the jump, so a slow first start or a long jump does not cut a clip short. If CS2 does crash, the app stops and shows what CS2 said. Everything sent to CS2 and printed back is kept in `cs2-console.log` in the videos folder, with the app's own steps and their times in between.
+
+A view in the last round stops 3 s before the demo runs out, because CS2 can end a demo a little early. It still shows at least 1 s after the kill. If the demo ends during a view anyway, the view stops there and the app opens the demo again for the next one. When CS2 cannot get to a moment, the app opens the demo once more, then gives up and says so. What it recorded up to then still becomes videos. A CS2 that does not close within 30 s after the last view is ended by the app, and only the one the app opened.
 
 **My clips** in the sidebar lists every video the app has made, newest recording first, with a preview frame. Each recording run has its own folder named after the demo and the time (`match730_..._2026-12-21_22-54`). **Play** opens a video in your usual player, **Show in folder** selects it in Explorer, and **Delete clip** removes a moment's videos and raw views after a second press.
 
@@ -348,6 +350,7 @@ CI (`.github/workflows/ci.yml`) runs rustfmt, clippy with warnings as errors and
 - The update inside the app from one published release to the next. The tests cover it with canned GitHub replies.
 - The demo link format and its host. The app accepts any `http` or `https` link that Valve's reply carries.
 - Recording only the CS2 window in the real game. The recordings made there so far, with the views and the sound right, took the whole screen. Whether `gfxcapture` gets the window in every window mode is open too.
+- What CS2 does when a demo runs out while the app records. The app is ready for a CS2 that goes back to its menu and for one that stays on the last tick; both were tried on a stand-in only.
 - Whether 2 s after `demo_gototick` is enough for the picture to settle before recording starts.
 - How far the `spotted` flag lags behind real sight. The 120 ms floor is a guess from one demo.
 - The app on macOS.

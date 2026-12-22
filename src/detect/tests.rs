@@ -557,3 +557,27 @@ fn kinds_parse() {
     );
     assert_eq!(HighlightKind::parse("nope"), None);
 }
+
+#[test]
+fn views_stay_away_from_the_end_of_the_demo() {
+    use crate::plan::{RecordTemplates, build_plan};
+    let mut f = Fixture::new(2);
+    let kill = clean_peek(&mut f, 0.0, 8);
+    let m = find_moments(&f.tl, &Config::default(), None);
+    let mut ends = |last_tick: u32| -> Vec<u32> {
+        f.tl.last_tick = last_tick;
+        let plan = build_plan(&f.tl, &m, "a.dem", &RecordTemplates::default());
+        let povs = &plan.clips[0].povs;
+        for p in povs {
+            assert_eq!(p.seconds, (p.end_tick - p.goto_tick) as f32 / RATE);
+        }
+        povs.iter().map(|p| p.end_tick).collect()
+    };
+    // Two seconds after the kill for the killer, one for the victim.
+    assert_eq!(ends(0), [kill + 128, kill + 64]);
+    assert_eq!(ends(kill + 5000), [kill + 128, kill + 64]);
+    // Three seconds before the end of the demo.
+    assert_eq!(ends(kill + 192 + 100), [kill + 100, kill + 64]);
+    // The kill itself is never cut off.
+    assert_eq!(ends(kill + 70), [kill + 64, kill + 64]);
+}

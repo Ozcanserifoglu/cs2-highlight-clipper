@@ -379,8 +379,8 @@ pub fn run() -> Result<ExitCode> {
                         out.clone(),
                         true,
                     );
-                    if session.as_ref().is_some_and(|s| s.launched) {
-                        r.film_cs2(cs2_clipper::cs2::process_id(), &mut |l| println!("{l}"));
+                    if let Some(s) = session.as_ref().filter(|s| s.launched) {
+                        r.film_cs2(s.pid, &mut |l| println!("{l}"));
                     }
                     Box::new(r)
                 }
@@ -391,25 +391,21 @@ pub fn run() -> Result<ExitCode> {
                 Some(s) => &mut s.con,
                 None => &mut dry,
             };
-            let mut clips = Vec::new();
-            let mut result = Ok(());
-            for p in &plans {
-                match record::run(p, con, recorder.as_mut(), &opts, &mut |l| println!("{l}")) {
-                    Ok(c) => clips.extend(c),
-                    Err(e) => {
-                        result = Err(e);
-                        break;
-                    }
-                }
-            }
+            let (clips, result) =
+                record::run_all(&plans, con, recorder.as_mut(), &opts, &mut |l| {
+                    println!("{l}")
+                });
             if let Some(s) = session {
                 s.close(&mut |l| println!("{l}"));
             }
-            result?;
             if dry_run {
-                return Ok(ExitCode::SUCCESS);
+                return result.map(|()| ExitCode::SUCCESS);
             }
-            Recorded { clips, montage }.save(&out)?;
+            // What was recorded before something went wrong can be finished.
+            if result.is_ok() || !clips.is_empty() {
+                Recorded { clips, montage }.save(&out)?;
+            }
+            result?;
             if let Some(t) = tools.filter(|_| !no_finish) {
                 let mut settings = file_cfg.clone();
                 settings.finish.ffmpeg = t.ffmpeg.to_string_lossy().into_owned();

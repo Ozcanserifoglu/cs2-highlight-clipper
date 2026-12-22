@@ -111,6 +111,28 @@ pub fn build_plan(
     }
 }
 
+/// Seconds to stay away from the end of the demo. CS2 can stop a little before
+/// the last tick, and a demo that has run out has to be opened again.
+const END_MARGIN_S: f32 = 3.0;
+
+/// Seconds a view shows after its last kill or the end of its clutch, however
+/// near the end of the demo is.
+const AFTER_SHOWN_S: f32 = 1.0;
+
+/// The tick to stop a view at that would end at `end`: earlier when the demo
+/// is over by then, but not before what it is about has been seen.
+fn stop_before_the_end(tl: &Timeline, m: &Moment, end: u32) -> u32 {
+    if tl.last_tick == 0 {
+        return end;
+    }
+    let kills = m.kills.iter().map(|k| k.tick);
+    let last = kills.chain(m.clutch.as_ref().map(|c| c.end_tick));
+    let last = last.filter(|t| *t <= end).max();
+    let needed = last.map_or(0, |t| (t + tl.ticks(AFTER_SHOWN_S)).min(end));
+    let safe = tl.last_tick.saturating_sub(tl.ticks(END_MARGIN_S));
+    end.min(safe.max(needed))
+}
+
 fn clip_plan(tl: &Timeline, m: &Moment, t: &RecordTemplates) -> ClipPlan {
     let id = format!(
         "{:02}_r{}_{}_{}",
@@ -126,7 +148,8 @@ fn clip_plan(tl: &Timeline, m: &Moment, t: &RecordTemplates) -> ClipPlan {
         .map(|p| {
             // The detector already cut each POV to its own part of the moment:
             // a victim's eyes only cover their fight.
-            let (start_tick, end_tick) = (p.start_tick, p.end_tick);
+            let start_tick = p.start_tick;
+            let end_tick = stop_before_the_end(tl, m, p.end_tick).max(start_tick);
             let goto_tick = start_tick.saturating_sub(settle);
             let vars = |line: &String| {
                 line.replace("{tick}", &goto_tick.to_string())

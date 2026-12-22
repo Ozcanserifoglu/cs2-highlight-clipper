@@ -119,8 +119,9 @@ impl Hud {
 
 /// The playback bar, the frame rate and network numbers and the TrueView line,
 /// all off. Names, values and defaults are from CS2's own list of settings.
-/// The last one is about sound: CS2 goes quiet behind another window.
-const DEMO_VIEW: [Borrowed; 10] = [
+/// The last two: a demo that has played to its end stays open, so that the
+/// next view can go back in it, and CS2 does not go quiet behind another window.
+const DEMO_VIEW: [Borrowed; 11] = [
     Borrowed::new("demo_ui_mode", "0", "2"),
     Borrowed::new("cl_trueview_show_status", "0", "2"),
     Borrowed::new("cl_showfps", "0", "0"),
@@ -130,6 +131,7 @@ const DEMO_VIEW: [Borrowed; 10] = [
     Borrowed::new("cl_hud_telemetry_net_detailed", "0", "0"),
     Borrowed::new("cl_hud_telemetry_net_quality_graph_show", "0", "0"),
     Borrowed::new("cl_hud_telemetry_serverrecvmargin_graph_show", "0", "0"),
+    Borrowed::new("demo_pause_at_end", "1", "1"),
     Borrowed::new("snd_mute_losefocus", "0", "1"),
 ];
 
