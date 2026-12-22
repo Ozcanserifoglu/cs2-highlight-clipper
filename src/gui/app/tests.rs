@@ -182,7 +182,9 @@ fn matches_screen_asks_for_steam_details() {
 
 #[test]
 fn matches_screen_lists_the_library_and_opens_a_demo() {
-    use cs2_clipper::fetch::{Entry, Library, Source, Status, Summary};
+    use cs2_clipper::fetch::{
+        Entry, Library, Outcome, Scoreboard, Source, Status, Step, Summary, when,
+    };
     let home = tempfile::tempdir().unwrap();
     let demo = home.path().join("valve-1.dem");
     std::fs::write(&demo, b"not parsed in this test").unwrap();
@@ -206,6 +208,11 @@ fn matches_screen_lists_the_library_and_opens_a_demo() {
     listed.map = Some("de_ancient".into());
     listed.played_at = Some(1_766_188_800);
     listed.status = Status::Listed;
+    listed.result = Some(Scoreboard {
+        rounds: Some((13, 10)),
+        outcome: Some(Outcome::Win),
+        kda: Some((25, 16, 5)),
+    });
     lib.add(listed);
     lib.save(home.path()).unwrap();
 
@@ -213,13 +220,34 @@ fn matches_screen_lists_the_library_and_opens_a_demo() {
     app.view = View::Matches;
     let mut h = harness(app);
     h.run();
-    h.get_by_label("de_inferno  ·  2025-12-21");
+    h.get_by_label("Inferno");
     h.get_by_label("Valve has no demo link for this match yet");
-    // An earlier match is listed with its date; its demo comes on request.
-    h.get_by_label("de_ancient  ·  2025-12-20");
-    h.get_by_label("not downloaded");
-    assert_eq!(h.get_all_by_label("Get demo").count(), 2);
+    // A match is listed with how it went; its demo comes on request.
+    h.get_by_label("Ancient");
+    h.get_by_label("13 : 10");
+    h.get_by_label("Win");
+    h.get_by_label(&format!(
+        "{}  ·  25 kills, 16 deaths, 5 assists",
+        when(1_766_188_800)
+    ));
+    assert_eq!(h.get_all_by_label("not downloaded").count(), 2);
+    assert_eq!(h.get_all_by_label("Download demo").count(), 2);
     h.get_by_label("Missing a match?");
+
+    // While one demo downloads the list stays, and others can queue.
+    h.state_mut().matches.getting = Some((
+        "CSGO-y".into(),
+        Step::Downloading {
+            done: 50,
+            total: Some(200),
+        },
+    ));
+    h.run_steps(2);
+    h.get_by_label("downloading");
+    h.get_by_label("Download demo");
+    h.get_by_label("Inferno");
+    h.state_mut().matches.getting = None;
+    h.run();
     h.get_by_label("Open").click();
     h.run();
     let s = h.state();

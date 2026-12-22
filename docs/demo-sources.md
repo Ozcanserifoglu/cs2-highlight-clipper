@@ -36,6 +36,7 @@ The Web API returns share codes, not demo links. The link comes from the Steam G
 - `CMsgGCCStrike15_v2_MatchListRequestRecentUserGames` with the account id gives the player's last 8 matches at most, in the same kind of reply. There is no way to ask for older ones.
 - A `CMsgClientHello` needs the game's version. node-globaloffensive 3.0.1 fixed "connecting to GC due to not sending version number in ClientHello message" (<https://github.com/DoctorMcKay/node-globaloffensive/releases>). boiler-writter sends no hello: it waits a second, asks, and waits 10 seconds for the answer.
 - Send `CMsgGCCStrike15_v2_MatchListRequestFullGameInfo`; the reply is a `CMsgGCCStrike15_v2_MatchList`.
+- The reply has no map name. The last round's `reservation.game_type` holds the mode in its lowest byte and one bit per map above it. `reservation.account_ids` has ten places, five per team, and `kills`, `deaths`, `assists` follow that order; `team_scores` has the first five's rounds first, and `match_result` is 1 when they won, 2 when the others did, 0 for a draw. Checked on the sample replies in akiver/cs-demo-manager, `src/node/valve-match/fixtures`.
 - The demo address sits in the `map` field of the last entry in `roundstatsall`. Source: claabs/cs-demo-downloader, `src/steam-gc.ts`: `url: match.roundstatsall.at(-1)?.map`.
 - The address is said to look like `replayNNN.valve.net/730/....dem.bz2`, but none of the sources we read shows one. Check this against a real reply first.
 
@@ -95,13 +96,13 @@ The half manual flow: list recent FACEIT matches with the Data API, the player p
 
 ## 4. The download flow in cs2clip
 
-1. The Game Coordinator is asked for the recent matches. Those from the last 30 days go on the list with map and date, without their demos. Then `GetNextMatchSharingCode` with the Web API key, SteamID64, authentication code and the last known code from `account.toml`. Each answer gives the next code; the run stops at `n/a`, an error, or 20 codes. Codes after the point the app itself had reached are new matches and download. Codes after one the player pasted are only listed.
+1. The Game Coordinator is asked for the recent matches. Those from the last 30 days go on the list with map, date, score and the player's own numbers, without their demos. Then `GetNextMatchSharingCode` with the Web API key, SteamID64, authentication code and the last known code from `account.toml`. Each answer gives the next code; the run stops at `n/a`, an error, or 20 codes. Codes after the point the app itself had reached are new matches. `cs2clip fetch` downloads them; the app lists them and downloads what the player picks, or the new ones when "Make clips by itself" is on. Codes after one the player pasted are only listed.
 2. Each code decodes into `matchId/outcomeId/token`. A child copy of cs2clip loads Valve's `steam_api64.dll` (built into the program) with app id 730 and asks the Game Coordinator with `MatchListRequestFullGameInfo`, as boiler-writter does, so players no longer need it. After 10 seconds without an answer it sends a `ClientHello` with the `ClientVersion` from CS2's `steam.inf` and asks again. Steam must be running and signed in.
 3. The demo address is read from `roundstatsall[last].map` in the `CMsgGCCStrike15_v2_MatchList` reply. The `.dem.bz2` is downloaded, unpacked on the fly and analysed.
 4. A match whose demo link is missing stays in the library as waiting and is tried again on the next run. After 31 days it counts as expired.
 5. For FACEIT, the app watches a folder (Downloads by default) and imports any `.dem`, `.dem.gz`, `.dem.zst` or `.dem.bz2` once it stops growing.
 
-The code is in `src/fetch/`. Every step is covered by tests with canned replies, step 2 included (a pretend Game Coordinator). In 0.10.0, which sent a hello without a version and waited for a welcome, a real Steam client got no answer (December 2026). The way described here has not run against one yet.
+The code is in `src/fetch/`. Every step is covered by tests with canned replies, step 2 included (a pretend Game Coordinator). In 0.10.0, which sent a hello without a version and waited for a welcome, a real Steam client got no answer (December 2026). With the way described here, in 0.11.0, a real one answered and a demo started downloading.
 
 ## Open questions
 

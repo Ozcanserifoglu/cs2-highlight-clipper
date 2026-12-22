@@ -20,7 +20,7 @@ use cs2_clipper::fetch::steam_login;
 use cs2_clipper::fetch::steamgc::InAppGc;
 use cs2_clipper::fetch::sync::{Ctx, check_steam, fetch_demos, import_file};
 use cs2_clipper::fetch::watch::FolderWatcher;
-use cs2_clipper::fetch::{Account, Entry, Library, Source, Status, app_dir};
+use cs2_clipper::fetch::{Account, Entry, Event, Library, Outcome, Source, Status, Step, app_dir};
 use cs2_clipper::install::{self, Place};
 use cs2_clipper::plan::RecordingPlan;
 use cs2_clipper::record::record_and_finish;
@@ -33,7 +33,9 @@ use super::theme::{self, ACCENT, BLUE, GREEN, MUTED, RED, icon};
 /// through the returned job.
 fn spawn<F>(home: &Path, ctx: &egui::Context, work: F) -> Job
 where
-    F: FnOnce(&Path, &mut dyn FnMut(&str)) -> Result<String, String> + Send + 'static,
+    F: FnOnce(&Path, &mut dyn FnMut(&str), &mut dyn FnMut(Event)) -> Result<String, String>
+        + Send
+        + 'static,
 {
     let (tx, rx) = channel();
     let home = home.to_path_buf();
@@ -45,7 +47,16 @@ where
             let _ = log_tx.send(JobMsg::Log(l.to_string()));
             log_ctx.request_repaint();
         };
-        let result = work(&home, &mut log);
+        let on_tx = tx.clone();
+        let on_ctx = ctx.clone();
+        let mut on = move |e: Event| {
+            let _ = on_tx.send(match e {
+                Event::Library => JobMsg::Library,
+                Event::Step { key, step } => JobMsg::Step(key.to_string(), step),
+            });
+            on_ctx.request_repaint();
+        };
+        let result = work(&home, &mut log, &mut on);
         let _ = tx.send(JobMsg::Done(result));
         ctx.request_repaint();
     });
@@ -65,6 +76,10 @@ const POLL_EVERY: Duration = Duration::from_secs(3);
 
 enum JobMsg {
     Log(String),
+    /// The library on disk has something new to show.
+    Library,
+    /// How far the demo of the match with this key is.
+    Step(String, Step),
     Done(Result<String, String>),
 }
 
@@ -107,8 +122,10 @@ pub struct MatchesView {
     queue: VecDeque<PathBuf>,
     /// Listed matches whose demo the player asked for, by library key.
     pub wanted: Vec<String>,
-    /// The ones being downloaded now.
-    getting: Vec<String>,
+    /// The one being downloaded now, and how far it is.
+    pub getting: Option<(String, Step)>,
+    /// The running job asks Steam for matches.
+    checking: bool,
     pub message: Option<(String, bool)>,
     /// Best moments across the library, worked out when it loads.
     pub best: BestView,
@@ -148,7 +165,8 @@ impl Default for MatchesView {
             next_poll: None,
             queue: VecDeque::new(),
             wanted: Vec::new(),
-            getting: Vec::new(),
+            getting: None,
+            checking: false,
             message: None,
             best: BestView::default(),
         }
@@ -339,7 +357,7 @@ impl MatchesView {
     {
         self.rec_announce = announce;
         self.rec_cancel = None;
-        self.rec_job = Some(spawn(&self.home, ctx, work));
+        self.rec_job = Some(spawn(&self.home, ctx, move |home, log, _| work(home, log)));
         self.rec_message = None;
         self.rec_progress = None;
     }
@@ -373,7 +391,9 @@ impl MatchesView {
     /// Run `work` on a thread, with progress lines coming back here.
     fn start<F>(&mut self, ctx: &egui::Context, work: F)
     where
-        F: FnOnce(&Path, &mut dyn FnMut(&str)) -> Result<String, String> + Send + 'static,
+        F: FnOnce(&Path, &mut dyn FnMut(&str), &mut dyn FnMut(Event)) -> Result<String, String>
+            + Send
+            + 'static,
     {
         self.job = Some(spawn(&self.home, ctx, work));
         self.message = None;
@@ -384,7 +404,7 @@ impl MatchesView {
         if self.busy() || !self.save_account() {
             return;
         }
-        self.start(ctx, move |home, log| {
+        self.start(ctx, move |home, log, _| {
             log("Waiting for the Steam sign in in your browser");
             let id = steam_login::sign_in(
                 &UreqHttp::default(),
@@ -404,7 +424,8 @@ impl MatchesView {
             return;
         }
         let settings = settings.clone();
-        self.start(ctx, move |home, log| {
+        self.checking = true;
+        self.start(ctx, move |home, log, on| {
             let http = UreqHttp::default();
             let gc = InAppGc::new().map_err(|e| format!("{e:#}"))?;
             check_steam(&mut Ctx {
@@ -412,10 +433,13 @@ impl MatchesView {
                 http: &http,
                 gc: &gc,
                 settings: &settings,
+                // The player picks on the list.
+                download: false,
                 analyze: true,
                 max_codes: 20,
                 pause: Duration::from_millis(1500),
                 log,
+                on,
             })
             .map_err(|e| format!("{e:#}"))
             .and_then(|r| {
@@ -429,15 +453,16 @@ impl MatchesView {
         });
     }
 
-    /// Download the demos the player asked for on the list.
+    /// Download the next demo the player asked for on the list. One job per
+    /// demo, so each row is ready as soon as its own demo is.
     fn get_wanted(&mut self, ctx: &egui::Context, settings: &Settings) {
-        let keys = std::mem::take(&mut self.wanted);
+        let key = self.wanted.remove(0);
         if !self.save_account() {
             return;
         }
         let settings = settings.clone();
-        self.getting.clone_from(&keys);
-        self.start(ctx, move |home, log| {
+        self.getting = Some((key.clone(), Step::Asking));
+        self.start(ctx, move |home, log, on| {
             let http = UreqHttp::default();
             let gc = InAppGc::new().map_err(|e| format!("{e:#}"))?;
             let r = fetch_demos(
@@ -446,20 +471,33 @@ impl MatchesView {
                     http: &http,
                     gc: &gc,
                     settings: &settings,
+                    download: true,
                     analyze: true,
                     max_codes: 0,
                     pause: Duration::ZERO,
                     log,
+                    on,
                 },
-                &keys,
+                &[key],
             )
             .map_err(|e| format!("{e:#}"))?;
-            if r.problem.is_some() && r.downloaded == 0 {
+            if r.problem.is_some() {
                 Err(r.demo_sentence())
             } else {
-                Ok(r.demo_sentence())
+                // The row says it all.
+                Ok(String::new())
             }
         });
+    }
+
+    /// New matches whose demos are not here yet. With "Make clips by itself"
+    /// on, the app gets these without being asked.
+    fn queue_new_matches(&mut self) {
+        for e in self.library.newest_first() {
+            if e.can_fetch() && !e.earlier && !self.wanted.contains(&e.key) {
+                self.wanted.push(e.key.clone());
+            }
+        }
     }
 
     fn import(&mut self, ctx: &egui::Context, settings: &Settings, files: Vec<PathBuf>) {
@@ -467,7 +505,7 @@ impl MatchesView {
             return;
         }
         let settings = settings.clone();
-        self.start(ctx, move |home, log| {
+        self.start(ctx, move |home, log, on| {
             let http = UreqHttp::default();
             // Imports never ask Steam.
             let gc = SavedReply(PathBuf::new());
@@ -480,10 +518,12 @@ impl MatchesView {
                         http: &http,
                         gc: &gc,
                         settings: &settings,
+                        download: false,
                         analyze: true,
                         max_codes: 0,
                         pause: Duration::ZERO,
                         log: &mut *log,
+                        on: &mut *on,
                     },
                     f,
                 );
@@ -531,22 +571,29 @@ impl MatchesView {
         if let Some(job) = &self.job {
             let mut lines = Vec::new();
             let mut done = None;
+            let mut fresh = false;
             while let Ok(msg) = job.rx.try_recv() {
                 match msg {
                     JobMsg::Log(l) => lines.push(l),
+                    JobMsg::Library => fresh = true,
+                    JobMsg::Step(key, step) => self.getting = Some((key, step)),
                     JobMsg::Done(r) => done = Some(r),
                 }
+            }
+            if fresh && done.is_none() {
+                self.reload_library();
             }
             for l in lines {
                 self.push_log(l);
             }
             if let Some(r) = done {
                 self.job = None;
-                self.getting.clear();
-                self.message = Some(match r {
-                    Ok(s) => (s, false),
-                    Err(e) => (e, true),
-                });
+                self.getting = None;
+                self.message = match r {
+                    Ok(s) if s.is_empty() => None,
+                    Ok(s) => Some((s, false)),
+                    Err(e) => Some((e, true)),
+                };
                 // The check moves the last share code on; the sign in sets
                 // the SteamID.
                 if let Ok(a) = Account::load(&self.home) {
@@ -556,12 +603,16 @@ impl MatchesView {
                     self.saved.steamid = a.steamid;
                 }
                 self.reload_library();
+                if std::mem::take(&mut self.checking) && self.saved.auto_clips {
+                    self.queue_new_matches();
+                }
             }
         }
         if let Some(job) = &self.rec_job {
             let mut done = None;
             while let Ok(msg) = job.rx.try_recv() {
                 match msg {
+                    JobMsg::Library | JobMsg::Step(..) => {}
                     JobMsg::Log(l) => self.rec_progress = Some(l),
                     JobMsg::Done(r) => done = Some(r),
                 }
@@ -658,8 +709,8 @@ impl MatchesView {
         ui.label(
             RichText::new(
                 "Valve keeps Competitive and Premier demos for about a month. With these \
-                 filled in, the app lists your last 8 matches and downloads each new one, \
-                 while Steam is open on this PC.",
+                 filled in and Steam open on this PC, the app lists your last 8 matches and \
+                 you pick the ones to download.",
             )
             .small()
             .color(MUTED),
@@ -840,8 +891,9 @@ impl MatchesView {
             .checkbox(&mut auto_on, "Make clips by itself while I'm away")
             .on_hover_text(format!(
                 "After {} minutes without mouse or keyboard, and only while CS2 is closed, \
-                 the app makes clips of the best moments of new matches. It stops and closes \
-                 CS2 as soon as you touch the PC. CS Clipper has to stay open.",
+                 the app makes clips of the best moments of new matches. Their demos download \
+                 by themselves after a check. It stops and closes CS2 as soon as you touch \
+                 the PC. CS Clipper has to stay open.",
                 settings.auto.idle_minutes
             ))
             .changed()
@@ -931,7 +983,11 @@ impl MatchesView {
                 let enabled = missing.is_empty() && !self.busy();
                 let resp = ui.add_enabled(enabled, check);
                 let resp = if missing.is_empty() {
-                    resp.on_disabled_hover_text("Busy")
+                    resp.on_disabled_hover_text(if self.getting.is_some() {
+                        "A demo is downloading"
+                    } else {
+                        "Busy"
+                    })
                 } else {
                     resp.on_disabled_hover_text(format!("Fill in: {}", missing.join(", ")))
                 };
@@ -939,7 +995,7 @@ impl MatchesView {
                     let ctx = ui.ctx().clone();
                     self.check_steam(&ctx, settings);
                 }
-                if self.busy() {
+                if self.busy() && self.getting.is_none() {
                     ui.spinner();
                 }
             });
@@ -955,9 +1011,17 @@ impl MatchesView {
             ui.label(RichText::new(text).color(if *err { RED } else { GREEN }));
         }
         if self.busy()
+            && self.getting.is_none()
             && let Some(last) = self.log.back()
         {
             ui.label(RichText::new(last).color(MUTED));
+        }
+        if self.library.entries.iter().any(Entry::can_fetch) {
+            ui.label(
+                RichText::new("Download a match to find your moments in it.")
+                    .small()
+                    .color(MUTED),
+            );
         }
         ui.add_space(6.0);
 
@@ -990,30 +1054,36 @@ impl MatchesView {
         }
 
         let mut open = None;
-        let mut want = None;
+        let mut clicked = None;
         let entries: Vec<Entry> = self.library.newest_first().into_iter().cloned().collect();
         ScrollArea::vertical()
             .id_salt("library")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for e in &entries {
-                    let demo = if self.getting.contains(&e.key) {
-                        DemoState::Getting
-                    } else if self.wanted.contains(&e.key) {
-                        DemoState::Queued
-                    } else {
-                        DemoState::Idle
+                    let demo = match &self.getting {
+                        Some((key, step)) if *key == e.key => DemoState::Getting(*step),
+                        _ if self.wanted.contains(&e.key) => DemoState::Queued,
+                        _ => DemoState::Idle,
                     };
-                    match entry_card(ui, e, demo) {
+                    match match_row(ui, e, demo) {
                         Some(Pressed::Open(p)) => open = Some(p),
-                        Some(Pressed::Get) => want = Some(e.key.clone()),
+                        Some(Pressed::Demo) => clicked = Some(e.key.clone()),
                         None => {}
                     }
                     ui.add_space(6.0);
                 }
                 self.older_matches(ui);
             });
-        self.wanted.extend(want);
+        if let Some(key) = clicked {
+            // A second press takes it off the queue again.
+            match self.wanted.iter().position(|k| *k == key) {
+                Some(i) => {
+                    self.wanted.remove(i);
+                }
+                None => self.wanted.push(key),
+            }
+        }
         open
     }
 
@@ -1194,115 +1264,240 @@ fn path_field(ui: &mut egui::Ui, label: &str, value: &mut String, folder: bool, 
     ui.add_space(4.0);
 }
 
-fn status_color(s: Status) -> egui::Color32 {
-    match s {
-        Status::Analyzed => GREEN,
-        Status::Downloaded | Status::Waiting => BLUE,
-        Status::Listed | Status::Expired => MUTED,
-        Status::Failed => RED,
-    }
-}
-
 /// Where a match's demo is on its way to this PC.
 #[derive(Clone, Copy)]
 enum DemoState {
     Idle,
     Queued,
-    Getting,
+    Getting(Step),
 }
 
 enum Pressed {
     Open(PathBuf),
-    Get,
+    /// The download button, or the queued one to change one's mind.
+    Demo,
 }
 
-/// One library row. Returns the button that was pressed.
-fn entry_card(ui: &mut egui::Ui, e: &Entry, state: DemoState) -> Option<Pressed> {
+/// `de_dust2` as players say it: `Dust 2`.
+fn map_name(map: &str) -> String {
+    let short = ["de_", "cs_", "ar_"]
+        .iter()
+        .find_map(|p| map.strip_prefix(p))
+        .unwrap_or(map);
+    match short {
+        "dust2" => "Dust 2".into(),
+        "cbble" => "Cobblestone".into(),
+        _ => {
+            let mut c = short.chars();
+            c.next()
+                .map(|f| {
+                    f.to_uppercase()
+                        .chain(c)
+                        .collect::<String>()
+                        .replace('_', " ")
+                })
+                .unwrap_or_default()
+        }
+    }
+}
+
+/// A square button with only an icon. `label` is its name for the tooltip
+/// and for screen readers.
+fn icon_button(ui: &mut egui::Ui, glyph: &str, main: bool, label: &str) -> egui::Response {
+    let text = RichText::new(glyph).size(20.0);
+    let button = if main {
+        theme::primary(text)
+    } else {
+        egui::Button::new(text.color(MUTED)).corner_radius(10)
+    };
+    let resp = ui
+        .add(button.min_size(egui::vec2(42.0, 42.0)))
+        .on_hover_text(label);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp
+}
+
+/// The score with the outcome under it, or an icon when it is not known.
+fn score_block(ui: &mut egui::Ui, e: &Entry) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(82.0, 46.0),
+        Layout::top_down(Align::Center),
+        |ui| {
+            ui.set_width(82.0);
+            let result = e.result.unwrap_or_default();
+            let (word, color) = match result.outcome {
+                Some(Outcome::Win) => ("Win", GREEN),
+                Some(Outcome::Loss) => ("Loss", RED),
+                Some(Outcome::Draw) => ("Draw", BLUE),
+                None => ("", theme::TEXT),
+            };
+            match result.rounds {
+                Some((mine, theirs)) => {
+                    ui.label(theme::head(format!("{mine} : {theirs}"), 24.0).color(color));
+                }
+                None => {
+                    let glyph = match e.source {
+                        Source::Valve => icon::GAME_CONTROLLER,
+                        Source::Folder => icon::FILE_VIDEO,
+                    };
+                    ui.add_space(if word.is_empty() { 8.0 } else { 0.0 });
+                    ui.label(RichText::new(glyph).size(24.0).color(MUTED));
+                }
+            }
+            if !word.is_empty() {
+                ui.label(RichText::new(word).small().color(color));
+            }
+        },
+    );
+}
+
+/// What the player sees of a demo's state.
+fn state_chip(e: &Entry, demo: DemoState) -> (&'static str, egui::Color32) {
+    match (demo, e.status) {
+        (DemoState::Getting(Step::Reading), _) => ("finding moments", ACCENT),
+        (DemoState::Getting(_), _) => ("downloading", ACCENT),
+        (DemoState::Queued, _) => ("queued", BLUE),
+        (_, Status::Listed | Status::Waiting) => ("not downloaded", MUTED),
+        (_, Status::Analyzed) => ("ready", GREEN),
+        (_, Status::Downloaded) => ("downloaded", BLUE),
+        (_, Status::Expired) => ("expired", MUTED),
+        (_, Status::Failed) => ("failed", RED),
+    }
+}
+
+/// How far a download is, in the place of its button.
+fn download_progress(ui: &mut egui::Ui, step: Step, width: f32) {
+    match step {
+        Step::Downloading { done, total } => {
+            let mb = done as f32 / 1e6;
+            let bar = match total.filter(|t| *t > 0) {
+                Some(t) => {
+                    let part = (done as f32 / t as f32).min(1.0);
+                    egui::ProgressBar::new(part).text(format!("{:.0}%", part * 100.0))
+                }
+                None => egui::ProgressBar::new(0.0)
+                    .animate(true)
+                    .text(format!("{mb:.0} MB")),
+            };
+            ui.add(bar.desired_width(width).fill(ACCENT.gamma_multiply(0.75)));
+        }
+        Step::Asking | Step::Reading => {
+            ui.spinner();
+        }
+    }
+}
+
+/// One match: score, map, when, the player's numbers and the demo's button.
+fn match_row(ui: &mut egui::Ui, e: &Entry, state: DemoState) -> Option<Pressed> {
     let mut pressed = None;
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            match e.summary.as_ref().and_then(|s| s.best_score) {
-                Some(score) => {
-                    theme::score_badge(ui, score, egui::vec2(48.0, 40.0), 19.0);
-                }
-                None => {
-                    ui.add_sized(
-                        [48.0, 40.0],
-                        egui::Label::new(RichText::new("·").size(19.0).color(MUTED)),
-                    );
-                }
-            }
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(e.title()).strong());
-                    theme::chip(ui, e.status.label(), status_color(e.status));
-                    let src = match e.source {
-                        Source::Valve => format!("{} Steam", icon::GAME_CONTROLLER),
-                        Source::Folder => format!("{} folder", icon::FOLDER_SIMPLE),
-                    };
-                    theme::chip(ui, &src, MUTED);
-                });
-                if let Some(s) = &e.summary {
-                    let who = s.player.as_deref().unwrap_or("everyone");
-                    ui.label(
-                        RichText::new(format!(
-                            "{} moments for {who}: {} clutches, {} multikills, {} peeks{}",
-                            s.moments,
-                            s.clutches,
-                            s.multikills,
-                            s.peeks,
-                            s.best_title
-                                .as_ref()
-                                .map(|t| format!(". Best: {t}"))
-                                .unwrap_or_default()
-                        ))
-                        .color(MUTED),
-                    );
-                }
-                if !e.note.is_empty() && e.status != Status::Analyzed {
-                    let color = if e.status == Status::Failed {
-                        RED
-                    } else {
-                        MUTED
-                    };
-                    ui.label(RichText::new(&e.note).small().color(color));
-                }
-            });
-            if let Some(demo) = &e.demo {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.horizontal_top(|ui| {
+            let roomy = ui.available_width() > 440.0;
+            score_block(ui, e);
+            let best = e.summary.as_ref().and_then(|s| s.best_score);
+            let right = match state {
+                DemoState::Getting(Step::Downloading { .. }) if roomy => 160.0,
+                DemoState::Getting(Step::Downloading { .. }) => 84.0,
+                _ if e.demo.is_some() && best.is_some() && roomy => 136.0,
+                _ if e.demo.is_some() => 76.0,
+                _ => 46.0,
+            };
+            let middle = (ui.available_width() - right - 12.0).max(60.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(middle, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(middle);
+                    match_text(ui, e, state, roomy);
+                },
+            );
+            // As tall as the text beside it, so the button sits in the middle.
+            let side = egui::vec2(ui.available_width(), ui.min_rect().height());
+            ui.allocate_ui_with_layout(side, Layout::right_to_left(Align::Center), |ui| {
+                if let DemoState::Getting(step) = state {
+                    download_progress(ui, step, right);
+                } else if let Some(demo) = &e.demo {
                     if ui
                         .add_enabled(demo.is_file(), theme::primary("Open"))
+                        .on_hover_text("Shows your moments in this match")
                         .on_disabled_hover_text("The demo file is gone")
                         .clicked()
                     {
                         pressed = Some(Pressed::Open(demo.clone()));
                     }
-                });
-            } else if e.can_fetch() {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match state {
-                    DemoState::Idle => {
-                        if ui
-                            .add(theme::primary("Get demo"))
-                            .on_hover_text(
-                                "Downloads this match's demo from Valve and looks for moments",
-                            )
-                            .clicked()
-                        {
-                            pressed = Some(Pressed::Get);
-                        }
+                    if roomy && let Some(score) = best {
+                        theme::score_badge(ui, score, egui::vec2(46.0, 36.0), 16.0)
+                            .on_hover_text("Your best moment in this match");
                     }
-                    DemoState::Queued => {
-                        ui.label(RichText::new("Queued").color(MUTED));
+                } else if e.can_fetch() {
+                    let hit = if matches!(state, DemoState::Queued) {
+                        icon_button(ui, icon::HOURGLASS, false, "Queued. Press to skip it")
+                    } else {
+                        icon_button(ui, icon::DOWNLOAD_SIMPLE, true, "Download demo")
+                    };
+                    if hit.clicked() {
+                        pressed = Some(Pressed::Demo);
                     }
-                    DemoState::Getting => {
-                        ui.spinner();
-                    }
-                });
-            }
+                }
+            });
         });
     });
     pressed
+}
+
+fn match_text(ui: &mut egui::Ui, e: &Entry, state: DemoState, roomy: bool) {
+    ui.horizontal_wrapped(|ui| {
+        let map = match (&e.map, e.source) {
+            (Some(m), _) => map_name(m),
+            (None, Source::Valve) => "Valve match".into(),
+            (None, Source::Folder) => "Demo".into(),
+        };
+        ui.label(theme::head(map, 19.0));
+        let (text, color) = state_chip(e, state);
+        theme::chip(ui, text, color);
+        if e.source == Source::Folder {
+            theme::chip(ui, &format!("{} folder", icon::FOLDER_SIMPLE), MUTED);
+        }
+    });
+    let mut line = match (e.played_at, e.status) {
+        (None, Status::Listed) => "Date not known yet".to_string(),
+        (at, _) => cs2_clipper::fetch::when(at.unwrap_or(e.added_at)),
+    };
+    if let Some((k, d, a)) = e.result.and_then(|r| r.kda) {
+        line.push_str(&if roomy {
+            format!("  ·  {k} kills, {d} deaths, {a} assists")
+        } else {
+            format!("\n{k} K  ·  {d} D  ·  {a} A")
+        });
+    }
+    ui.label(RichText::new(line).color(MUTED));
+    if let Some(s) = &e.summary {
+        let who = s.player.as_deref().unwrap_or("everyone");
+        ui.label(
+            RichText::new(format!(
+                "{} moments for {who}: {} clutches, {} multikills, {} peeks{}",
+                s.moments,
+                s.clutches,
+                s.multikills,
+                s.peeks,
+                s.best_title
+                    .as_ref()
+                    .map(|t| format!(". Best: {t}"))
+                    .unwrap_or_default()
+            ))
+            .small()
+            .color(MUTED),
+        );
+    }
+    if !e.note.is_empty() && e.status != Status::Analyzed && matches!(state, DemoState::Idle) {
+        let color = if e.status == Status::Failed {
+            RED
+        } else {
+            MUTED
+        };
+        ui.label(RichText::new(&e.note).small().color(color));
+    }
 }
 
 /// Show `dir` in Explorer (Finder, the file manager), making it first.

@@ -1,6 +1,6 @@
 [package]
 name = "cs2-clipper"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
 description = "Find clutches, multikills and good peeks in CS2 demos and plan the clips"
 repository = "https://github.com/Ozcanserifoglu/cs2-highlight-clipper"
@@ -52,7 +52,7 @@ egui_kittest = "0.38.1"
 [target.'cfg(windows)'.dependencies]
 libloading = "0.9"
 wasapi = "0.28"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 winresource = "0.1.34"
