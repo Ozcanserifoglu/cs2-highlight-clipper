@@ -204,9 +204,8 @@ export const faq = [
     q: "How long are my matches available?",
     a: (
       <p>
-        Valve gives no official number. Tool makers say about a month, and some players have lost demos after a week, so
-        fetch yours soon after you play. Demos the app already downloaded stay on your disk for as long as you keep
-        them.
+        Valve gives no official number, so fetch yours soon after you play. Demos the app already downloaded stay on
+        your disk for as long as you keep them.
       </p>
     ),
   },

@@ -1,4 +1,4 @@
-import { compare, REPO_URL } from "../data.jsx";
+import { compare } from "../data.jsx";
 
 export default function Compare() {
   const ours = compare.columns.length - 1;
@@ -38,9 +38,7 @@ export default function Compare() {
           </table>
         </div>
         <p className="note">
-          Checked in December 2026. Prices and limits change; the{" "}
-          <a href={`${REPO_URL}/blob/main/docs/competitors.md`}>full comparison</a> names each tool and links its
-          sources.
+          Checked in December 2026. Limits differ from one service to the next and change over time.
         </p>
       </div>
     </section>
