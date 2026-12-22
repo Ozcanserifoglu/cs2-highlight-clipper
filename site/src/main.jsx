@@ -1,16 +1,12 @@
+// Only the dev server runs this. The build leaves it out and ships plain HTML
+// (see prerender.js).
 import { StrictMode } from "react";
-import { createRoot, hydrateRoot } from "react-dom/client";
+import { createRoot } from "react-dom/client";
 import App from "./App.jsx";
 import "./styles.css";
 
-const root = document.getElementById("root");
-const app = (
+createRoot(document.getElementById("root")).render(
   <StrictMode>
     <App />
-  </StrictMode>
+  </StrictMode>,
 );
-
-// The build renders the page to HTML ahead of time; in that case React only
-// takes over the markup that is already there.
-if (root.hasChildNodes()) hydrateRoot(root, app);
-else createRoot(root).render(app);

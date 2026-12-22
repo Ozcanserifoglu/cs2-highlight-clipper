@@ -1,3 +1,4 @@
+import articles from "../articles/index.js";
 import { DownloadButton } from "./Hero.jsx";
 import { REPO_URL } from "../data.jsx";
 
@@ -23,8 +24,14 @@ export function Footer() {
     <footer className="band foot">
       <div className="wrap">
         <p>
-          CS Clipper is free software under the MIT license. <a href={REPO_URL}>GitHub</a> ·{" "}
-          <a href={`${REPO_URL}/releases`}>Releases</a> · <a href={`${REPO_URL}/issues`}>Report a problem</a>
+          CS Clipper is free software under the MIT license.{" "}
+          {articles.length > 0 && (
+            <>
+              <a href="/guides/">Guides</a> ·{" "}
+            </>
+          )}
+          <a href={REPO_URL}>GitHub</a> · <a href={`${REPO_URL}/releases`}>Releases</a> ·{" "}
+          <a href={`${REPO_URL}/issues`}>Report a problem</a>
         </p>
         <p>Not affiliated with Valve. Counter-Strike is a trademark of Valve Corporation.</p>
       </div>

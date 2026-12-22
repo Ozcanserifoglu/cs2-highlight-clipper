@@ -1,13 +1,9 @@
 import react from "@vitejs/plugin-react";
-import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import sharp from "sharp";
 import { defineConfig } from "vite";
-
-// SITE_URL is the address the site is served at, ending in a slash. It ends up
-// in the canonical link, the social preview tags, robots.txt and sitemap.xml.
-let siteUrl = process.env.SITE_URL || "https://csclipper.com/";
-if (!siteUrl.endsWith("/")) siteUrl += "/";
+import { siteUrl } from "./site-config.js";
+import { homeHead } from "./src/seo.js";
 
 const REPO = "Ozcanserifoglu/cs2-highlight-clipper";
 const SHOT_WIDTHS = [480, 760, 1180, 1360];
@@ -53,39 +49,9 @@ async function latestRelease() {
   }
 }
 
-// Date of the last commit that changed the page, for <lastmod> in the
-// sitemap. Left out when git cannot tell (for example a shallow clone).
-function lastChange() {
-  try {
-    const root = new URL("..", import.meta.url).pathname;
-    return execFileSync("git", ["log", "-1", "--format=%cs", "--", "site"], { cwd: root }).toString().trim();
-  } catch {
-    return "";
-  }
-}
-
-function siteFiles() {
-  const lastmod = lastChange();
-  return {
-    name: "site-files",
-    transformIndexHtml: (html) => html.replaceAll("{{SITE_URL}}", siteUrl),
-    generateBundle(options) {
-      if (options.dir && options.dir.endsWith("dist-ssr")) return;
-      this.emitFile({
-        type: "asset",
-        fileName: "robots.txt",
-        source: `User-agent: *\nAllow: /\n\nSitemap: ${siteUrl}sitemap.xml\n`,
-      });
-      this.emitFile({
-        type: "asset",
-        fileName: "sitemap.xml",
-        source:
-          `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
-          `  <url><loc>${siteUrl}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ""}</url>\n</urlset>\n`,
-      });
-    },
-  };
-}
+// The dev server shows the home page only, so it gets that page's <head>. In
+// a build prerender.js fills the marker, once per page.
+const devHead = { name: "dev-head", apply: "serve", transformIndexHtml: (html) => html.replace("<!--head-->", homeHead(siteUrl)) };
 
 export default defineConfig(async ({ isSsrBuild }) => {
   if (!isSsrBuild) await writeScreenshots();
@@ -94,6 +60,6 @@ export default defineConfig(async ({ isSsrBuild }) => {
     // The site lives at the root of its own domain.
     base: "/",
     define: { __LATEST_RELEASE__: JSON.stringify(release) },
-    plugins: [react(), siteFiles()],
+    plugins: [react(), devHead],
   };
 });

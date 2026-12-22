@@ -1,16 +1,23 @@
 // Finishes dist/ after the two Vite builds:
-// - puts the rendered page into index.html, so the text is there before any
-//   script runs and React only takes over the markup in the browser
+// - writes one HTML file per page, with the text and the <head> already in it.
+//   Nothing on the site needs React in the browser, so the pages are plain
+//   HTML and the script that the dev server uses is left out
 // - inlines the stylesheet, so nothing holds back the first paint
-// - moves the script to the end of <body> and preloads the headline font
+// - preloads the headline font
 // - writes 404.html, which GitHub Pages serves with a real 404 status
-import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// - writes robots.txt, sitemap.xml and the share image of each guide
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { shareImage } from "./share-image.js";
+import { INDEXNOW_KEY, siteUrl } from "./site-config.js";
 
 const dist = (p) => new URL(`./dist/${p}`, import.meta.url);
-const { render, renderNotFound } = await import(new URL("./dist-ssr/entry-server.js", import.meta.url));
+const { pages } = await import(new URL("./dist-ssr/entry-server.js", import.meta.url));
 
 let html = readFileSync(dist("index.html"), "utf8");
-if (!html.includes("<!--app-->")) throw new Error("dist/index.html has no <!--app--> marker");
+for (const mark of ["<!--app-->", "<!--head-->"]) {
+  if (!html.includes(mark)) throw new Error(`dist/index.html has no ${mark} marker`);
+}
 
 // Inline the CSS.
 const cssLink = html.match(/<link rel="stylesheet"[^>]*href="(\/assets\/[^"]+\.css)"[^>]*>/);
@@ -20,27 +27,62 @@ html = html.replace(cssLink[0], () => `<style>${css}</style>`);
 
 // Preload the self hosted font that the headline uses.
 const font = readdirSync(dist("assets")).find((f) => f.endsWith(".woff2"));
-if (font) {
-  html = html.replace("</title>", `</title>\n<link rel="preload" href="/assets/${font}" as="font" type="font/woff2" crossorigin>`);
+const preload = font ? `\n<link rel="preload" href="/assets/${font}" as="font" type="font/woff2" crossorigin>` : "";
+
+// Leave the script out.
+const script = html.match(/<script type="module" crossorigin src="(\/assets\/[^"]+)"><\/script>\n?/);
+if (!script) throw new Error("no script tag in dist/index.html");
+html = html.replace(script[0], "");
+rmSync(dist(script[1].slice(1)));
+
+const list = pages(siteUrl);
+for (const p of list) {
+  const file = p.path === "" || p.path.endsWith("/") ? `${p.path}index.html` : p.path;
+  mkdirSync(new URL(".", dist(file)), { recursive: true });
+  writeFileSync(
+    dist(file),
+    html
+      .replace("<!--head-->", () => p.head + preload)
+      .replace("<!--app-->", () => p.body),
+  );
+  if (p.og) await shareImage(p.og.text, dist(`og/${p.og.slug}.png`));
 }
 
-// Move the module script from <head> to the end of <body>.
-const script = html.match(/<script type="module" crossorigin src="[^"]+"><\/script>/);
-if (script) html = html.replace(script[0], "").replace("</body>", `${script[0]}\n</body>`);
+// Date of the last commit that changed the home page. Left out when git
+// cannot tell (for example a shallow clone).
+function homeChanged() {
+  try {
+    const root = new URL("..", import.meta.url).pathname;
+    const paths = [
+      "site/index.html",
+      "site/src/App.jsx",
+      "site/src/data.jsx",
+      "site/src/seo.js",
+      "site/src/articles/index.js",
+      "site/src/components",
+      ":(exclude)site/src/components/Article.jsx",
+      ":(exclude)site/src/components/GuidesIndex.jsx",
+      ":(exclude)site/src/components/NotFound.jsx",
+      "site/screenshot",
+    ];
+    return execFileSync("git", ["log", "-1", "--format=%cs", "--", ...paths], { cwd: root }).toString().trim();
+  } catch {
+    return "";
+  }
+}
 
-const page = html.replace("<!--app-->", () => render());
-writeFileSync(dist("index.html"), page);
-
-// 404 page: same head and styles, no script, not indexed.
-let missing = html
-  .replace(/<title>[^<]*<\/title>/, "<title>Page not found | CS Clipper</title>")
-  .replace(/<meta name="description"[^>]*>/, '<meta name="robots" content="noindex">')
-  .replace(/<link rel="canonical"[^>]*>\n?/, "")
-  .replace(/<meta (property="og:|name="twitter:)[^>]*>\n?/g, "")
-  .replace(/<script type="application\/ld\+json">[\s\S]*?<\/script>\n?/, "")
-  .replace(/<script type="module"[^>]*><\/script>\n?/, "")
-  .replace("<!--app-->", () => renderNotFound());
-writeFileSync(dist("404.html"), missing);
+const urls = list
+  .filter((p) => !p.hidden)
+  .map((p) => {
+    const day = p.lastmod || homeChanged();
+    return `  <url><loc>${siteUrl}${p.path}</loc>${day ? `<lastmod>${day}</lastmod>` : ""}</url>`;
+  });
+writeFileSync(
+  dist("sitemap.xml"),
+  `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join("\n")}\n</urlset>\n`,
+);
+writeFileSync(dist("robots.txt"), `User-agent: *\nAllow: /\n\nSitemap: ${siteUrl}sitemap.xml\n`);
+writeFileSync(dist(`${INDEXNOW_KEY}.txt`), INDEXNOW_KEY);
 
 rmSync(new URL("./dist-ssr", import.meta.url), { recursive: true });
-console.log("prerendered dist/index.html and dist/404.html");
+console.log(`prerendered ${list.length} pages`);
