@@ -4,23 +4,26 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::config::Settings;
 use crate::detect::find_moments;
 use crate::download::decode_share_code;
 use crate::fetch::account::Account;
 use crate::fetch::account::steam_relay;
-use crate::fetch::gc::{MatchLookup, demo_file_name, find_replay, newest_share_code};
+use crate::fetch::gc::{MatchLookup, Replay, demo_file_name, find_replay, recent_matches};
 use crate::fetch::library::{Entry, Library, Source, Status, Summary};
 use crate::fetch::net::{Http, read_text};
-use crate::fetch::steam::{ScanRequest, ScanStop, scan_new_codes};
+use crate::fetch::steam::{Scan, ScanRequest, ScanStop, scan_new_codes};
 use crate::fetch::unpack::{unpack_file, unpack_reader_to_file};
 use crate::fetch::{now_secs, redact};
 use crate::parse;
 
 /// Valve keeps demos for about a month; after that a match is given up on.
 pub const KEEP_DAYS: u64 = 31;
+
+/// Earlier matches are listed when they were played in the last 30 days.
+pub const LIST_DAYS: u64 = 30;
 
 pub struct Ctx<'a> {
     /// App folder with `account.toml` and `library.json`.
@@ -40,7 +43,14 @@ pub struct Ctx<'a> {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Report {
+    /// Matches played since the last check.
     pub new_codes: usize,
+    /// Earlier matches this check put on the list, without their demos.
+    pub listed: usize,
+    /// How many matches Steam's own recent list held. None: no answer.
+    pub recent: Option<usize>,
+    /// How many of those were too old to list.
+    pub recent_old: usize,
     pub downloaded: usize,
     pub analyzed: usize,
     /// Matches still waiting for a demo link or a download.
@@ -52,6 +62,13 @@ pub struct Report {
     pub problem: Option<String>,
 }
 
+fn matches(n: usize) -> String {
+    match n {
+        1 => "1 match".into(),
+        n => format!("{n} matches"),
+    }
+}
+
 impl Report {
     pub fn sentence(&self) -> String {
         let mut s = match self.new_codes {
@@ -59,25 +76,93 @@ impl Report {
             1 => "1 new match".to_string(),
             n => format!("{n} new matches"),
         };
-        s.push_str(&format!(
-            ", {} downloaded, {} analysed",
-            self.downloaded, self.analyzed
-        ));
-        if self.waiting > 0 {
-            s.push_str(&format!(", {} waiting", self.waiting));
-        }
-        if self.expired > 0 {
-            s.push_str(&format!(", {} expired", self.expired));
+        let demos = self.demos();
+        if !demos.is_empty() {
+            s.push_str(&format!(", {demos}"));
         }
         s.push('.');
+        if self.listed > 0 {
+            s.push_str(&format!(
+                " Added {} from the last {LIST_DAYS} days to the list. Press Get demo on the \
+                 ones you want.",
+                matches(self.listed)
+            ));
+        } else if self.new_codes == 0 {
+            match self.recent {
+                Some(0) => s.push_str(
+                    " Steam lists no recent Valve matches for this account. FACEIT demos come \
+                     in through the watched folder.",
+                ),
+                Some(n) if n == self.recent_old => s.push_str(&format!(
+                    " The last {} Steam lists are older than {LIST_DAYS} days.",
+                    matches(n)
+                )),
+                Some(n) => s.push_str(&format!(
+                    " The last {} Steam lists are already here.",
+                    matches(n)
+                )),
+                None => {}
+            }
+        }
         if self.more_left {
             s.push_str(" There are more; run the check again.");
         }
+        self.add_problem(s)
+    }
+
+    /// The same for demos the player asked for.
+    pub fn demo_sentence(&self) -> String {
+        let mut s = self.demos();
+        if s.is_empty() {
+            s = "No demo downloaded".into();
+        }
+        s.push('.');
+        self.add_problem(s)
+    }
+
+    /// `2 downloaded, 1 analysed, 1 waiting`, or nothing.
+    fn demos(&self) -> String {
+        let mut parts = Vec::new();
+        if self.downloaded > 0 {
+            parts.push(format!("{} downloaded", self.downloaded));
+            parts.push(format!("{} analysed", self.analyzed));
+        }
+        if self.waiting > 0 {
+            parts.push(format!("{} waiting", self.waiting));
+        }
+        if self.expired > 0 {
+            parts.push(format!("{} expired", self.expired));
+        }
+        parts.join(", ")
+    }
+
+    fn add_problem(&self, mut s: String) -> String {
         if let Some(p) = &self.problem {
             s.push(' ');
             s.push_str(p);
         }
         s
+    }
+
+    fn problem(&mut self, text: String) {
+        self.problem = Some(match self.problem.take() {
+            // Two steps can fail for the same reason; once is enough.
+            Some(p) if p.contains(&text) => p,
+            Some(p) => format!("{p} {text}"),
+            None => text,
+        });
+    }
+
+    fn count(&mut self, status: Status) {
+        match status {
+            Status::Listed | Status::Waiting | Status::Failed => {}
+            Status::Expired => self.expired += 1,
+            Status::Downloaded => self.downloaded += 1,
+            Status::Analyzed => {
+                self.downloaded += 1;
+                self.analyzed += 1;
+            }
+        }
     }
 }
 
@@ -139,8 +224,41 @@ fn analyze_into(entry: &mut Entry, settings: &Settings, player: Option<&str>) ->
     }
 }
 
-/// Ask Steam for new matches, then try to download and analyse every Valve
-/// match that is still waiting (new ones and ones that had no demo link yet).
+/// The entry of a share code: the same code, or another code of that match.
+fn entry_of<'l>(lib: &'l mut Library, code: &str) -> Option<&'l mut Entry> {
+    if lib.get(code).is_some() {
+        return lib.get_mut(code);
+    }
+    let id = decode_share_code(code).ok()?.match_id;
+    lib.valve_mut(id)
+}
+
+fn earlier_match(code: &str, now: u64) -> Entry {
+    let mut e = Entry::valve(code, now);
+    e.status = Status::Listed;
+    e.earlier = true;
+    e
+}
+
+fn add_details(e: &mut Entry, r: &Replay) {
+    e.played_at = r.played_at.or(e.played_at);
+    if r.map.is_some() {
+        e.map.clone_from(&r.map);
+    }
+}
+
+/// A sentence with a full stop.
+fn stop(text: &str) -> String {
+    format!("{}.", text.trim_end_matches('.'))
+}
+
+/// Ask Steam for the player's matches.
+///
+/// Matches played since the last check are new: they are downloaded and
+/// analysed, with those that had no demo link yet. Matches from before that,
+/// which are the ones on Steam's own recent list (the last 8) and the ones
+/// after a share code the player pasted, only go on the list, so a first
+/// check does not download gigabytes. Their demos come with [`fetch_demos`].
 pub fn check_steam(ctx: &mut Ctx) -> Result<Report> {
     let mut account = Account::load(ctx.dir)?;
     let missing = account.missing_for_steam();
@@ -148,113 +266,179 @@ pub fn check_steam(ctx: &mut Ctx) -> Result<Report> {
         bail!("fill in first: {}", missing.join(", "));
     }
     let steamid = account.steamid64()?;
+    let accountid = (steamid & 0xffff_ffff) as u32;
     let relay = steam_relay();
     let mut lib = Library::load(ctx.dir)?;
+    let mut report = Report::default();
+    let now = now_secs();
+    let other_account = crate::cs2::steam_account().is_some_and(|a| a != accountid);
+
+    (ctx.log)("Asking Steam for your last matches");
+    let asked = ctx.gc.recent(accountid).and_then(|b| recent_matches(&b));
+    let recent = match asked {
+        Ok(r) => {
+            report.recent = Some(r.len());
+            r
+        }
+        Err(e) => {
+            let why = redact(&format!("{e:#}"), &account.secrets());
+            report.problem(stop(&why));
+            Vec::new()
+        }
+    };
+    if recent.is_empty() && other_account {
+        report.problem(format!(
+            "Steam on this PC is signed in to another account than SteamID64 {steamid}, and it \
+             only gives out its own matches."
+        ));
+    }
+
+    // Whether what comes after the last share code is new, or older matches
+    // the player asked for by pasting a code.
+    let mut following = true;
     if account.last_share_code.trim().is_empty() {
-        (ctx.log)("Asking Steam for your latest match");
-        let accountid = (steamid & 0xffff_ffff) as u32;
-        let code = ctx
-            .gc
-            .recent(accountid)
-            .and_then(|b| newest_share_code(&b))
-            .context(
-                "Steam could not list your recent matches. Paste the share code of one recent \
-                 match instead",
-            )?
-            .ok_or_else(|| {
-                anyhow!(
-                    "Steam lists no recent match for this account yet. Play one, or paste the \
-                     share code of a recent match"
-                )
-            })?;
-        let mut e = Entry::new(code.clone(), Source::Valve, now_secs());
-        e.share_code = Some(code.clone());
-        e.match_id = decode_share_code(&code).ok().map(|m| m.match_id);
-        lib.add(e);
-        lib.save(ctx.dir)?;
-        account.last_share_code = code;
-        account.save(ctx.dir)?;
+        if let Some(newest) = recent.first() {
+            if entry_of(&mut lib, &newest.share_code).is_none() {
+                let mut e = Entry::valve(&newest.share_code, now);
+                add_details(&mut e, &newest.replay);
+                lib.add(e);
+                report.new_codes += 1;
+            }
+            account.last_share_code = newest.share_code.clone();
+        } else if let Some(code) = lib.caught_up_to.clone() {
+            account.last_share_code = code;
+        } else if let Some(p) = report.problem {
+            bail!(
+                "Steam could not list your matches. {p} You can also paste the share code of \
+                 one of your matches into Last share code."
+            );
+        } else {
+            bail!(
+                "Steam lists no recent Valve matches for this account. Play one, or paste the \
+                 share code of one. FACEIT demos come in through the watched folder."
+            );
+        }
+    } else {
+        let last = &account.last_share_code;
+        following = match &lib.caught_up_to {
+            Some(c) => c == last,
+            // Before 0.11 only the matches in the library showed it.
+            None => lib.get(last).is_some_and(|e| !e.earlier),
+        };
     }
     decode_share_code(&account.last_share_code)
         .context("the last share code does not look like CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx")?;
-    let mut report = Report::default();
 
-    (ctx.log)("Asking Steam for new matches");
-    let scan = scan_new_codes(
+    (ctx.log)("Asking Steam for matches after the last share code");
+    let started_at = account.last_share_code.clone();
+    let scanned = scan_new_codes(
         ctx.http,
         &ScanRequest {
             api_key: &account.steam_api_key,
             relay: relay.as_deref(),
             steamid,
             auth_code: &account.auth_code,
-            known_code: &account.last_share_code,
+            known_code: &started_at,
             max: ctx.max_codes,
             pause: ctx.pause,
         },
-    )?;
-    let now = now_secs();
-    for code in &scan.codes {
-        let mut e = Entry::new(code.clone(), Source::Valve, now);
-        e.share_code = Some(code.clone());
-        e.match_id = decode_share_code(code).ok().map(|m| m.match_id);
-        if lib.add(e) {
+    );
+    let scan = match scanned {
+        Ok(scan) => {
+            let other = scan.stop == ScanStop::BadAuth && other_account;
+            if other {
+                report.problem = Some(format!(
+                    "Steam turned down the match history auth code. Steam on this PC is signed \
+                     in to another account than SteamID64 {steamid}; the code has to come from \
+                     the same account as the SteamID. Sign in through Steam again, or make the \
+                     code on that account."
+                ));
+            } else if let Some(p) = scan.stop.problem() {
+                report.problem(p);
+            }
+            report.more_left = scan.stop == ScanStop::Limit;
+            scan
+        }
+        // Steam's own list is still worth showing.
+        Err(e) if !recent.is_empty() => {
+            report.problem(stop(&format!("{e:#}")));
+            Scan {
+                codes: Vec::new(),
+                stop: ScanStop::RetryLater,
+            }
+        }
+        Err(e) => return Err(e),
+    };
+
+    if following {
+        for code in &scan.codes {
+            match entry_of(&mut lib, code) {
+                // Listed by a check that could not reach this step.
+                Some(e) if e.status == Status::Listed => {
+                    e.status = Status::Waiting;
+                    e.earlier = false;
+                }
+                Some(_) => continue,
+                None => {
+                    lib.add(Entry::valve(code, now));
+                }
+            }
             report.new_codes += 1;
         }
+    }
+    let mut added: Vec<String> = Vec::new();
+    for r in &recent {
+        let mut e = earlier_match(&r.share_code, now);
+        add_details(&mut e, &r.replay);
+        if e.older_than(LIST_DAYS, now) {
+            report.recent_old += 1;
+        } else if let Some(known) = entry_of(&mut lib, &r.share_code) {
+            add_details(known, &r.replay);
+        } else {
+            added.push(e.key.clone());
+            lib.add(e);
+        }
+    }
+    // The pasted code's own match and the ones after it, oldest first.
+    let mut pasted: Vec<String> = Vec::new();
+    if !following {
+        for code in std::iter::once(&started_at).chain(&scan.codes) {
+            if entry_of(&mut lib, code).is_none() {
+                pasted.push(code.clone());
+                lib.add(earlier_match(code, now));
+            }
+        }
+    }
+    let gc_works = date_listed(ctx, &mut lib, &pasted, &account.secrets(), &mut report);
+    lib.entries
+        .retain(|e| e.status != Status::Listed || !e.older_than(LIST_DAYS, now));
+    report.listed = added
+        .iter()
+        .chain(&pasted)
+        .filter(|k| lib.get(k).is_some())
+        .count();
+
+    if let Some(code) = scan.codes.last() {
         account.last_share_code = code.clone();
     }
-    if !scan.codes.is_empty() {
-        account.save(ctx.dir)?;
-        lib.save(ctx.dir)?;
+    if following || scan.stop == ScanStop::UpToDate {
+        lib.caught_up_to = Some(account.last_share_code.clone());
     }
-    report.more_left = scan.stop == ScanStop::Limit;
-    report.problem = scan.stop.problem();
-    if scan.stop == ScanStop::BadAuth
-        && let Some(active) = crate::cs2::steam_account()
-        && active != (steamid & 0xffff_ffff) as u32
-    {
-        report.problem = Some(format!(
-            "Steam turned down the match history auth code. Steam on this PC is signed in to \
-             another account than SteamID64 {steamid}; the code has to come from the same \
-             account as the SteamID. Sign in through Steam again, or make the code on that \
-             account."
-        ));
-    }
+    lib.save(ctx.dir)?;
+    account.save(ctx.dir)?;
     (ctx.log)(&match report.new_codes {
         0 => "No new matches on Steam".to_string(),
         n => format!("Steam lists {n} new match(es)"),
     });
 
-    let waiting: Vec<String> = lib
-        .entries
-        .iter()
-        .filter(|e| e.source == Source::Valve && e.status == Status::Waiting)
-        .map(|e| e.key.clone())
-        .collect();
-    let demos_dir = account.demos_dir(ctx.dir);
-    let secrets = account.secrets();
-    let player = steamid.to_string();
-    for key in waiting {
-        let entry = lib.get_mut(&key).expect("key from this library");
-        let stop = fetch_valve(ctx, entry, &demos_dir, Some(&player), &secrets);
-        match entry.status {
-            Status::Waiting | Status::Failed => {}
-            Status::Expired => report.expired += 1,
-            Status::Downloaded => report.downloaded += 1,
-            Status::Analyzed => {
-                report.downloaded += 1;
-                report.analyzed += 1;
-            }
-        }
-        lib.save(ctx.dir)?;
-        if let Some(problem) = stop {
-            // Steam is not usable right now; the rest
-            // would fail the same way.
-            report.problem = Some(match report.problem.take() {
-                Some(p) => format!("{p} {problem}"),
-                None => problem,
-            });
-            break;
-        }
+    if gc_works {
+        let waiting: Vec<String> = lib
+            .entries
+            .iter()
+            .filter(|e| e.source == Source::Valve && e.status == Status::Waiting)
+            .map(|e| e.key.clone())
+            .collect();
+        download_all(ctx, &account, &mut lib, &waiting, &mut report)?;
     }
     report.waiting = lib
         .entries
@@ -262,6 +446,114 @@ pub fn check_steam(ctx: &mut Ctx) -> Result<Report> {
         .filter(|e| e.source == Source::Valve && e.status == Status::Waiting)
         .count();
     (ctx.log)(&report.sentence());
+    Ok(report)
+}
+
+/// Ask Steam when and where the listed matches without a date were played.
+/// `chain` holds codes in the order they were played: once one of them turns
+/// out too old, the ones before it go too, without asking. Returns false when
+/// Steam stopped answering.
+fn date_listed(
+    ctx: &mut Ctx,
+    lib: &mut Library,
+    chain: &[String],
+    secrets: &[&str],
+    report: &mut Report,
+) -> bool {
+    let now = now_secs();
+    let undated: Vec<String> = lib
+        .entries
+        .iter()
+        .rev()
+        .filter(|e| e.status == Status::Listed && e.played_at.is_none())
+        .map(|e| e.key.clone())
+        .collect();
+    let mut gone: Vec<String> = Vec::new();
+    let mut too_old = false;
+    let mut works = true;
+    for (i, key) in undated.iter().enumerate() {
+        let in_chain = chain.contains(key);
+        if too_old && in_chain {
+            gone.push(key.clone());
+            continue;
+        }
+        let Ok(m) = decode_share_code(key) else {
+            continue;
+        };
+        (ctx.log)(&format!(
+            "Asking Steam about match {} of {}",
+            i + 1,
+            undated.len()
+        ));
+        match find_replay(ctx.gc, &m) {
+            Ok(Some(r)) => {
+                let e = lib.get_mut(key).expect("key from this library");
+                add_details(e, &r);
+                too_old |= in_chain && e.older_than(LIST_DAYS, now);
+            }
+            // Valve no longer knows it.
+            Ok(None) => gone.push(key.clone()),
+            Err(e) => {
+                report.problem(stop(&redact(&format!("{e:#}"), secrets)));
+                works = false;
+                break;
+            }
+        }
+    }
+    lib.entries.retain(|e| !gone.contains(&e.key));
+    works
+}
+
+/// Download and analyse the demos of `keys`, saving after each one.
+fn download_all(
+    ctx: &mut Ctx,
+    account: &Account,
+    lib: &mut Library,
+    keys: &[String],
+    report: &mut Report,
+) -> Result<()> {
+    let demos_dir = account.demos_dir(ctx.dir);
+    let secrets = account.secrets();
+    let player = account.steamid.trim();
+    for key in keys {
+        let entry = lib.get_mut(key).expect("key from this library");
+        let problem = fetch_valve(ctx, entry, &demos_dir, Some(player), &secrets);
+        report.count(entry.status);
+        lib.save(ctx.dir)?;
+        if let Some(problem) = problem {
+            // Steam is not usable right now; the rest would fail the same
+            // way.
+            report.problem(stop(&problem));
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Get the demos of listed matches the player picked. What cannot be had yet
+/// waits, and the next check tries again.
+pub fn fetch_demos(ctx: &mut Ctx, keys: &[String]) -> Result<Report> {
+    let account = Account::load(ctx.dir)?;
+    let mut lib = Library::load(ctx.dir)?;
+    let mut picked = Vec::new();
+    for e in lib.entries.iter_mut() {
+        if keys.contains(&e.key) && e.can_fetch() {
+            e.status = Status::Waiting;
+            picked.push(e.key.clone());
+        }
+    }
+    lib.save(ctx.dir)?;
+    let mut report = Report::default();
+    download_all(ctx, &account, &mut lib, &picked, &mut report)?;
+    for e in picked.iter().filter_map(|k| lib.get(k)) {
+        if e.status == Status::Waiting {
+            report.waiting += 1;
+        }
+        if !e.note.is_empty() && e.status != Status::Analyzed {
+            report.problem(stop(&e.note));
+        }
+    }
+    (ctx.log)(&report.demo_sentence());
     Ok(report)
 }
 
@@ -304,8 +596,7 @@ fn fetch_valve(
             if r.match_id != 0 {
                 entry.match_id = Some(r.match_id);
             }
-            entry.played_at = r.played_at.or(entry.played_at);
-            entry.map = r.map.or(entry.map.take());
+            add_details(entry, &r);
             r.url
         }
         None => None,
@@ -456,7 +747,7 @@ fn free_name(dir: &Path, name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fetch::gc::tests::{FakeGc, match_list};
+    use crate::fetch::gc::tests::{FakeGc, match_list, recent_list};
     use crate::fetch::steam::tests::{FakeHttp, latest, next};
     use crate::fetch::unpack::tests::{bz2, fake_demo, gz};
 
@@ -475,7 +766,19 @@ mod tests {
             ..Default::default()
         };
         a.save(dir).unwrap();
+        // The app has been here before and got as far as START.
+        let lib = Library {
+            caught_up_to: Some(START.into()),
+            ..Default::default()
+        };
+        lib.save(dir).unwrap();
         a
+    }
+
+    /// The same player, who has just pasted START into a new app.
+    fn pasted(dir: &Path) {
+        account(dir);
+        Library::default().save(dir).unwrap();
     }
 
     fn run(dir: &Path, http: &FakeHttp, gc: &dyn MatchLookup) -> (Result<Report>, Vec<String>) {
@@ -525,41 +828,285 @@ mod tests {
         assert!(!all.contains("SECRETKEY123") && !all.contains("AAAA-BBBBB-CCCC"));
     }
 
-    /// Answers the recent matches question with a list whose newest match
-    /// is the `START` share code.
-    struct RecentGc(Vec<u8>);
+    /// Has a recent list, and knows single matches: their hours of age.
+    #[derive(Default)]
+    struct RecentGc {
+        recent: Vec<(&'static str, u64)>,
+        known: Vec<(&'static str, u64)>,
+        url: Option<&'static str>,
+        asked: std::sync::Mutex<Vec<u64>>,
+    }
     impl MatchLookup for RecentGc {
-        fn lookup(&self, _m: &crate::download::MatchInfo) -> Result<Vec<u8>> {
-            Ok(match_list(99, None, 3))
+        fn lookup(&self, m: &crate::download::MatchInfo) -> Result<Vec<u8>> {
+            self.asked.lock().unwrap().push(m.match_id);
+            if self.url.is_some() {
+                return Ok(match_list(m.match_id, self.url, 3));
+            }
+            let known: Vec<_> = self
+                .known
+                .iter()
+                .filter(|(c, _)| decode_share_code(c).unwrap() == *m)
+                .copied()
+                .collect();
+            Ok(recent_list(&known))
         }
         fn recent(&self, accountid: u32) -> Result<Vec<u8>> {
             assert_eq!(accountid, (76561198000000001u64 & 0xffff_ffff) as u32);
-            Ok(self.0.clone())
+            Ok(recent_list(&self.recent))
+        }
+    }
+
+    fn statuses(dir: &Path) -> Vec<(String, Status)> {
+        let lib = Library::load(dir).unwrap();
+        lib.newest_first()
+            .iter()
+            .map(|e| (e.key.clone(), e.status))
+            .collect()
+    }
+
+    #[test]
+    fn lists_recent_matches_when_the_newest_code_was_pasted() {
+        let dir = tempfile::tempdir().unwrap();
+        pasted(dir.path());
+        let gc = RecentGc {
+            // START is the newest one; THIRD is out of the 30 days.
+            recent: vec![(START, 20), (NEW, 30), (THIRD, 24 * 31)],
+            ..Default::default()
+        };
+        let http = FakeHttp::new(vec![latest()]);
+        let (r, _) = run(dir.path(), &http, &gc);
+        let r = r.unwrap();
+        assert_eq!((r.new_codes, r.listed, r.downloaded), (0, 2, 0));
+        assert_eq!(r.problem, None);
+        assert_eq!(
+            r.sentence(),
+            "No new matches. Added 2 matches from the last 30 days to the list. Press Get demo \
+             on the ones you want."
+        );
+        assert_eq!(
+            statuses(dir.path()),
+            [(START.into(), Status::Listed), (NEW.into(), Status::Listed)]
+        );
+        let lib = Library::load(dir.path()).unwrap();
+        assert!(lib.entries.iter().all(|e| e.earlier && e.map.is_some()));
+
+        // Checking again adds nothing twice and says what it looked at.
+        let http = FakeHttp::new(vec![latest()]);
+        let (r, _) = run(dir.path(), &http, &gc);
+        assert_eq!(
+            r.unwrap().sentence(),
+            "No new matches. The last 3 matches Steam lists are already here."
+        );
+        assert_eq!(statuses(dir.path()).len(), 2);
+    }
+
+    #[test]
+    fn a_match_after_the_first_check_is_new_and_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        pasted(dir.path());
+        let gc = RecentGc {
+            recent: vec![(START, 20)],
+            ..Default::default()
+        };
+        run(dir.path(), &FakeHttp::new(vec![latest()]), &gc)
+            .0
+            .unwrap();
+        let gc = RecentGc {
+            recent: vec![(NEW, 1), (START, 20)],
+            url: Some(URL),
+            ..Default::default()
+        };
+        let http = FakeHttp::new(vec![next(NEW), latest(), (200, bz2(&fake_demo()))]);
+        let (r, _) = run(dir.path(), &http, &gc);
+        let r = r.unwrap();
+        assert_eq!((r.new_codes, r.listed, r.downloaded), (1, 0, 1));
+        let lib = Library::load(dir.path()).unwrap();
+        assert!(!lib.get(NEW).unwrap().earlier);
+        assert_eq!(lib.get(START).unwrap().status, Status::Listed);
+    }
+
+    #[test]
+    fn a_new_match_listed_during_a_steam_hiccup_still_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        account(dir.path());
+        let gc = RecentGc {
+            recent: vec![(NEW, 1)],
+            url: Some(URL),
+            ..Default::default()
+        };
+        let http = FakeHttp::new(vec![(429, vec![])]);
+        let r = run(dir.path(), &http, &gc).0.unwrap();
+        assert_eq!((r.new_codes, r.listed), (0, 1));
+        let http = FakeHttp::new(vec![next(NEW), latest(), (200, bz2(&fake_demo()))]);
+        let r = run(dir.path(), &http, &gc).0.unwrap();
+        assert_eq!((r.new_codes, r.downloaded), (1, 1));
+        assert!(!Library::load(dir.path()).unwrap().get(NEW).unwrap().earlier);
+    }
+
+    #[test]
+    fn an_older_code_lists_what_came_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        pasted(dir.path());
+        // START is 40 days old, THIRD 20 and NEW 10; Steam's list has none.
+        let gc = RecentGc {
+            known: vec![(START, 24 * 40), (THIRD, 24 * 20), (NEW, 24 * 10)],
+            ..Default::default()
+        };
+        let http = FakeHttp::new(vec![next(THIRD), next(NEW), latest()]);
+        let r = run(dir.path(), &http, &gc).0.unwrap();
+        assert_eq!((r.new_codes, r.listed, r.downloaded), (0, 2, 0));
+        assert_eq!(
+            statuses(dir.path()),
+            [(NEW.into(), Status::Listed), (THIRD.into(), Status::Listed)]
+        );
+        assert_eq!(Account::load(dir.path()).unwrap().last_share_code, NEW);
+        assert_eq!(
+            Library::load(dir.path()).unwrap().caught_up_to.as_deref(),
+            Some(NEW)
+        );
+    }
+
+    #[test]
+    fn a_long_walk_from_an_old_code_never_turns_into_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        pasted(dir.path());
+        let gc = RecentGc {
+            known: vec![(START, 24 * 9), (THIRD, 24 * 8), (NEW, 24 * 7)],
+            ..Default::default()
+        };
+        let settings = Settings::default();
+        let check = |http: &FakeHttp| {
+            check_steam(&mut Ctx {
+                dir: dir.path(),
+                http,
+                gc: &gc,
+                settings: &settings,
+                analyze: true,
+                max_codes: 1,
+                pause: Duration::ZERO,
+                log: &mut |_| {},
+            })
+            .unwrap()
+        };
+        let r = check(&FakeHttp::new(vec![next(THIRD)]));
+        assert!(r.more_left);
+        let r = check(&FakeHttp::new(vec![next(NEW)]));
+        assert_eq!((r.new_codes, r.listed, r.waiting), (0, 1, 0));
+    }
+
+    #[test]
+    fn once_a_match_is_too_old_the_ones_before_are_not_asked_about() {
+        let dir = tempfile::tempdir().unwrap();
+        pasted(dir.path());
+        let gc = RecentGc {
+            known: vec![(START, 24 * 60), (THIRD, 24 * 50), (NEW, 24)],
+            ..Default::default()
+        };
+        let http = FakeHttp::new(vec![next(THIRD), next(NEW), latest()]);
+        let r = run(dir.path(), &http, &gc).0.unwrap();
+        assert_eq!(r.listed, 1);
+        assert_eq!(gc.asked.lock().unwrap().len(), 2);
+        assert_eq!(statuses(dir.path()), [(NEW.into(), Status::Listed)]);
+    }
+
+    #[test]
+    fn get_demo_downloads_a_listed_match() {
+        let dir = tempfile::tempdir().unwrap();
+        pasted(dir.path());
+        let gc = RecentGc {
+            recent: vec![(START, 20), (NEW, 30)],
+            ..Default::default()
+        };
+        run(dir.path(), &FakeHttp::new(vec![latest()]), &gc)
+            .0
+            .unwrap();
+        let settings = Settings::default();
+        let http = FakeHttp::new(vec![(200, bz2(&fake_demo()))]);
+        let r = fetch_demos(
+            &mut Ctx {
+                dir: dir.path(),
+                http: &http,
+                gc: &FakeGc(match_list(99, Some(URL), 3)),
+                settings: &settings,
+                analyze: false,
+                max_codes: 0,
+                pause: Duration::ZERO,
+                log: &mut |_| {},
+            },
+            &[NEW.to_string()],
+        )
+        .unwrap();
+        assert_eq!(r.downloaded, 1);
+        assert_eq!(
+            statuses(dir.path()),
+            [
+                (NEW.into(), Status::Downloaded),
+                (START.into(), Status::Listed)
+            ]
+        );
+        // Still an earlier match: no clips by themselves.
+        let lib = Library::load(dir.path()).unwrap();
+        assert!(lib.get(NEW).unwrap().earlier);
+    }
+
+    #[test]
+    fn empty_share_code_starts_from_the_newest_match() {
+        let dir = tempfile::tempdir().unwrap();
+        pasted(dir.path());
+        let mut a = Account::load(dir.path()).unwrap();
+        a.last_share_code.clear();
+        a.save(dir.path()).unwrap();
+        let gc = RecentGc {
+            recent: vec![(NEW, 30), (START, 20)],
+            ..Default::default()
+        };
+        let http = FakeHttp::new(vec![latest()]);
+        let (r, _) = run(dir.path(), &http, &gc);
+        let r = r.unwrap();
+        assert_eq!((r.new_codes, r.listed, r.waiting), (1, 1, 1));
+        assert_eq!(Account::load(dir.path()).unwrap().last_share_code, START);
+        // The newest one waits for its demo, the one before is listed.
+        assert_eq!(
+            statuses(dir.path()),
+            [
+                (START.into(), Status::Waiting),
+                (NEW.into(), Status::Listed)
+            ]
+        );
+        assert!(http.urls.lock().unwrap()[0].contains("knowncode=CSGO-GADqf"));
+    }
+
+    /// A Steam that never answers.
+    struct NoSteam;
+    impl MatchLookup for NoSteam {
+        fn lookup(&self, _m: &crate::download::MatchInfo) -> Result<Vec<u8>> {
+            bail!("Steam is not running")
+        }
+        fn recent(&self, _: u32) -> Result<Vec<u8>> {
+            bail!("Steam is not running")
         }
     }
 
     #[test]
-    fn empty_share_code_comes_from_recent_matches() {
-        use source2_demo::proto::{CMsgGccStrike15V2MatchList, Message};
+    fn an_emptied_share_code_comes_back_when_steam_is_silent() {
         let dir = tempfile::tempdir().unwrap();
         let mut a = account(dir.path());
         a.last_share_code.clear();
         a.save(dir.path()).unwrap();
-        let start = decode_share_code(START).unwrap();
-        let mut list =
-            CMsgGccStrike15V2MatchList::decode(&match_list(start.match_id, None, 3)[..]).unwrap();
-        let m = &mut list.matches[0];
-        m.roundstatsall.last_mut().unwrap().reservationid = Some(start.outcome_id);
-        m.watchablematchinfo.as_mut().unwrap().tv_port = Some(u32::from(start.token));
-        let gc = RecentGc(list.encode_to_vec());
-        let http = FakeHttp::new(vec![latest()]);
-        let (r, lines) = run(dir.path(), &http, &gc);
-        r.unwrap();
+        let r = run(dir.path(), &FakeHttp::new(vec![latest()]), &NoSteam)
+            .0
+            .unwrap();
+        assert_eq!(r.problem.as_deref(), Some("Steam is not running."));
         assert_eq!(Account::load(dir.path()).unwrap().last_share_code, START);
-        // The newest match itself is in the library, waiting for its demo.
-        assert!(Library::load(dir.path()).unwrap().get(START).is_some());
-        assert!(http.urls.lock().unwrap()[0].contains("knowncode=CSGO-GADqf"));
-        assert!(lines.iter().any(|l| l.contains("latest match")));
+
+        // With nothing remembered there is nowhere to start.
+        pasted(dir.path());
+        a.save(dir.path()).unwrap();
+        let err = run(dir.path(), &FakeHttp::new(vec![]), &NoSteam)
+            .0
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Steam is not running. You can"), "{err}");
     }
 
     #[test]
@@ -597,12 +1144,6 @@ mod tests {
 
     #[test]
     fn steam_client_problem_keeps_matches_waiting() {
-        struct NoSteam;
-        impl MatchLookup for NoSteam {
-            fn lookup(&self, _m: &crate::download::MatchInfo) -> Result<Vec<u8>> {
-                bail!("Steam is not running")
-            }
-        }
         let dir = tempfile::tempdir().unwrap();
         account(dir.path());
         let http = FakeHttp::new(vec![next(NEW), next(THIRD), latest()]);
@@ -610,7 +1151,7 @@ mod tests {
         let r = r.unwrap();
         assert_eq!(r.new_codes, 2);
         assert_eq!(r.waiting, 2);
-        assert!(r.problem.unwrap().contains("Steam is not running"));
+        assert_eq!(r.problem.as_deref(), Some("Steam is not running."));
     }
 
     #[test]
@@ -721,6 +1262,20 @@ mod tests {
         assert_eq!(
             r.sentence(),
             "2 new matches, 1 downloaded, 1 analysed, 1 waiting."
+        );
+        let r = Report {
+            recent: Some(0),
+            ..Default::default()
+        };
+        assert!(r.sentence().contains("no recent Valve matches"));
+        let r = Report {
+            recent: Some(8),
+            recent_old: 8,
+            ..Default::default()
+        };
+        assert_eq!(
+            r.sentence(),
+            "No new matches. The last 8 matches Steam lists are older than 30 days."
         );
     }
 }

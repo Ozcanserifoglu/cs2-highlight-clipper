@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use source2_demo::proto::{CMsgGccStrike15V2MatchList, Message};
+use source2_demo::proto::{CDataGccStrike15V2MatchInfo, CMsgGccStrike15V2MatchList, Message};
 
 use crate::download::MatchInfo;
 
@@ -39,16 +39,7 @@ pub struct Replay {
     pub map: Option<String>,
 }
 
-/// Read a `CMsgGCCStrike15_v2_MatchList`. `None` when it holds no match.
-pub fn parse_match_list(bytes: &[u8]) -> Result<Option<Replay>> {
-    if bytes.is_empty() {
-        bail!("the Steam lookup wrote an empty file");
-    }
-    let list = CMsgGccStrike15V2MatchList::decode(bytes)
-        .context("the Steam lookup did not return a match list")?;
-    let Some(m) = list.matches.first() else {
-        return Ok(None);
-    };
+fn replay_of(m: &CDataGccStrike15V2MatchInfo) -> Replay {
     // The link is on the last round's stats (as CS Demo Manager and
     // cs-demo-downloader read it).
     let url = m
@@ -63,41 +54,64 @@ pub fn parse_match_list(bytes: &[u8]) -> Result<Option<Replay>> {
         .as_ref()
         .and_then(|w| w.game_map.clone())
         .filter(|s| !s.is_empty());
-    Ok(Some(Replay {
+    Replay {
         match_id: m.matchid.unwrap_or(0),
         url,
         played_at: m.matchtime.map(u64::from),
         map,
-    }))
+    }
 }
 
-/// The share code of the newest match in a `MatchList` reply, built from
-/// the match id, the reservation id of its last round and the TV port, the
-/// three numbers a share code holds. None when the list is empty.
-pub fn newest_share_code(bytes: &[u8]) -> Result<Option<String>> {
+/// Read a `CMsgGCCStrike15_v2_MatchList`. `None` when it holds no match.
+pub fn parse_match_list(bytes: &[u8]) -> Result<Option<Replay>> {
+    if bytes.is_empty() {
+        bail!("the Steam lookup wrote an empty file");
+    }
+    let list = CMsgGccStrike15V2MatchList::decode(bytes)
+        .context("the Steam lookup did not return a match list")?;
+    Ok(list.matches.first().map(replay_of))
+}
+
+/// One of the player's recent matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recent {
+    pub share_code: String,
+    pub replay: Replay,
+}
+
+/// The matches in a recent matches reply, newest first. Steam lists the last
+/// 8 at most.
+///
+/// The reply has no share codes, so they are built from the three numbers a
+/// share code holds: the match id, the reservation id of the last round and
+/// the TV port. A match without them is left out, because its demo could not
+/// be asked for later.
+pub fn recent_matches(bytes: &[u8]) -> Result<Vec<Recent>> {
     let list =
         CMsgGccStrike15V2MatchList::decode(bytes).context("Steam did not return a match list")?;
-    let newest = list
+    let mut out: Vec<Recent> = list
         .matches
         .iter()
-        .filter(|m| m.matchid.is_some())
-        .max_by_key(|m| (m.matchtime.unwrap_or(0), m.matchid.unwrap_or(0)));
-    let Some(m) = newest else { return Ok(None) };
-    let outcome = m
-        .roundstatsall
-        .iter()
-        .rev()
-        .find_map(|r| r.reservationid)
-        .or_else(|| m.roundstats_legacy.as_ref().and_then(|r| r.reservationid));
-    let token = m.watchablematchinfo.as_ref().and_then(|w| w.tv_port);
-    let (Some(outcome_id), Some(token)) = (outcome, token) else {
-        return Ok(None);
-    };
-    Ok(Some(crate::download::encode_share_code(&MatchInfo {
-        match_id: m.matchid.unwrap_or(0),
-        outcome_id,
-        token: token as u16,
-    })))
+        .filter_map(|m| {
+            let outcome_id = m
+                .roundstatsall
+                .iter()
+                .rev()
+                .find_map(|r| r.reservationid)
+                .or_else(|| m.roundstats_legacy.as_ref().and_then(|r| r.reservationid))?;
+            let token = m.watchablematchinfo.as_ref().and_then(|w| w.tv_port)?;
+            Some(Recent {
+                share_code: crate::download::encode_share_code(&MatchInfo {
+                    match_id: m.matchid?,
+                    outcome_id,
+                    token: token as u16,
+                }),
+                replay: replay_of(m),
+            })
+        })
+        .collect();
+    out.sort_by_key(|r| std::cmp::Reverse((r.replay.played_at, r.replay.match_id)));
+    Ok(out)
 }
 
 /// Run `exe args` in `cwd` with extra `envs`, wait up to `timeout`, and
@@ -204,14 +218,15 @@ impl MatchLookup for SavedReply {
     fn lookup(&self, _m: &MatchInfo) -> Result<Vec<u8>> {
         std::fs::read(&self.0).with_context(|| format!("reading {}", self.0.display()))
     }
+
+    fn recent(&self, _accountid: u32) -> Result<Vec<u8>> {
+        std::fs::read(&self.0).with_context(|| format!("reading {}", self.0.display()))
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use source2_demo::proto::{
-        CDataGccStrike15V2MatchInfo, CMsgGccStrike15V2MatchmakingServerRoundStats,
-        WatchableMatchInfo,
-    };
+    use source2_demo::proto::{CMsgGccStrike15V2MatchmakingServerRoundStats, WatchableMatchInfo};
 
     use super::*;
 
@@ -247,33 +262,44 @@ pub(crate) mod tests {
         .encode_to_vec()
     }
 
+    /// A recent matches reply: share code and hours since each was played.
+    pub fn recent_list(matches: &[(&str, u64)]) -> Vec<u8> {
+        let mut list = CMsgGccStrike15V2MatchList::decode(&match_list(1, None, 3)[..]).unwrap();
+        let one = list.matches.remove(0);
+        for (code, hours) in matches {
+            let info = crate::download::decode_share_code(code).unwrap();
+            let mut m = one.clone();
+            m.matchid = Some(info.match_id);
+            m.matchtime = Some((crate::fetch::now_secs() - hours * 3600) as u32);
+            m.roundstatsall.last_mut().unwrap().reservationid = Some(info.outcome_id);
+            m.watchablematchinfo.as_mut().unwrap().tv_port = Some(u32::from(info.token));
+            list.matches.push(m);
+        }
+        list.encode_to_vec()
+    }
+
     pub struct FakeGc(pub Vec<u8>);
     impl MatchLookup for FakeGc {
         fn lookup(&self, _m: &MatchInfo) -> Result<Vec<u8>> {
             Ok(self.0.clone())
         }
+        fn recent(&self, _accountid: u32) -> Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
     }
 
     #[test]
-    fn newest_match_becomes_a_share_code() {
-        let code = "CSGO-GADqf-jjyJ8-cSP2r-smZRo-TO2xK";
-        let want = crate::download::decode_share_code(code).unwrap();
-        let mut list = CMsgGccStrike15V2MatchList::decode(&match_list(1, None, 3)[..]).unwrap();
-        let mut newest = list.matches[0].clone();
-        newest.matchid = Some(want.match_id);
-        newest.matchtime = newest.matchtime.map(|t| t + 100);
-        newest.roundstatsall.last_mut().unwrap().reservationid = Some(want.outcome_id);
-        newest.watchablematchinfo.as_mut().unwrap().tv_port = Some(u32::from(want.token));
-        list.matches[0].watchablematchinfo.as_mut().unwrap().tv_port = Some(7);
-        list.matches.push(newest);
-        assert_eq!(
-            newest_share_code(&list.encode_to_vec()).unwrap().as_deref(),
-            Some(code)
-        );
+    fn recent_matches_get_their_share_codes() {
+        let old = "CSGO-GADqf-jjyJ8-cSP2r-smZRo-TO2xK";
+        let new = "CSGO-sSwJV-DwH6k-ZTp5e-xQV89-m9ROG";
+        let got = recent_matches(&recent_list(&[(old, 48), (new, 24)])).unwrap();
+        let codes: Vec<&str> = got.iter().map(|r| r.share_code.as_str()).collect();
+        assert_eq!(codes, [new, old]);
+        assert_eq!(got[0].replay.map.as_deref(), Some("de_mirage"));
         // Without a TV port there is no code to build.
-        assert_eq!(newest_share_code(&match_list(1, None, 3)).unwrap(), None);
+        assert_eq!(recent_matches(&match_list(1, None, 3)).unwrap(), []);
         let empty = CMsgGccStrike15V2MatchList::default().encode_to_vec();
-        assert_eq!(newest_share_code(&empty).unwrap(), None);
+        assert_eq!(recent_matches(&empty).unwrap(), []);
     }
 
     const URL: &str = "http://replay183.valve.net/730/003746219548212478145_1283946410.dem.bz2";

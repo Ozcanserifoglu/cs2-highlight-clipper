@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::detect::{HighlightKind, Moment};
+use crate::download::decode_share_code;
 use crate::fetch::account::write_private;
 
 pub const LIBRARY_FILE: &str = "library.json";
@@ -22,6 +23,9 @@ pub enum Source {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
+    /// Played before the app started following the player's matches. Listed
+    /// only; the demo is downloaded when the player asks for it.
+    Listed,
     /// Share code known, demo not downloaded yet. Tried again next time.
     Waiting,
     /// Demo on disk, analysis failed or was skipped.
@@ -37,6 +41,7 @@ pub enum Status {
 impl Status {
     pub fn label(self) -> &'static str {
         match self {
+            Status::Listed => "not downloaded",
             Status::Waiting => "waiting",
             Status::Downloaded => "downloaded",
             Status::Analyzed => "analysed",
@@ -106,6 +111,10 @@ pub struct Entry {
     /// not make them twice.
     #[serde(default)]
     pub rendered_at: Option<u64>,
+    /// An earlier match from Steam's list, not one the app saw come in. The
+    /// app never makes clips of these by itself.
+    #[serde(default)]
+    pub earlier: bool,
 }
 
 impl Entry {
@@ -123,23 +132,51 @@ impl Entry {
             note: String::new(),
             summary: None,
             rendered_at: None,
+            earlier: false,
         }
+    }
+
+    /// A Valve match known by its share code.
+    pub fn valve(code: &str, added_at: u64) -> Entry {
+        let mut e = Entry::new(code.to_string(), Source::Valve, added_at);
+        e.share_code = Some(code.to_string());
+        e.match_id = decode_share_code(code).ok().map(|m| m.match_id);
+        e
+    }
+
+    /// The match was played more than `days` days before `now`.
+    pub fn older_than(&self, days: u64, now: u64) -> bool {
+        self.played_at
+            .is_some_and(|t| now.saturating_sub(t) > days * 86_400)
+    }
+
+    /// Whether the player can ask for the demo of this match.
+    pub fn can_fetch(&self) -> bool {
+        self.source == Source::Valve && matches!(self.status, Status::Listed | Status::Waiting)
     }
 
     /// Short name to show in lists.
     pub fn title(&self) -> String {
-        let when = self.played_at.unwrap_or(self.added_at);
+        let when = match (self.status, self.played_at) {
+            // The day we first saw an earlier match says nothing about it.
+            (Status::Listed, None) => "date not known yet".to_string(),
+            (_, at) => crate::fetch::date(at.unwrap_or(self.added_at)),
+        };
         let map = self.map.as_deref().unwrap_or(match self.source {
             Source::Valve => "Valve match",
             Source::Folder => "demo",
         });
-        format!("{map}  ·  {}", crate::fetch::date(when))
+        format!("{map}  ·  {when}")
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Library {
     pub entries: Vec<Entry>,
+    /// Share code the app itself last got to on Steam. Matches after it are
+    /// new; when the player pastes another code, the ones after that are not.
+    #[serde(default)]
+    pub caught_up_to: Option<String>,
 }
 
 impl Library {
@@ -178,6 +215,18 @@ impl Library {
         }
         self.entries.push(e);
         true
+    }
+
+    /// The Valve match with this match id, whatever its share code says.
+    pub fn valve_mut(&mut self, match_id: u64) -> Option<&mut Entry> {
+        self.entries.iter_mut().find(|e| {
+            e.source == Source::Valve
+                && (e.match_id == Some(match_id)
+                    || e.share_code
+                        .as_deref()
+                        .and_then(|c| decode_share_code(c).ok())
+                        .is_some_and(|m| m.match_id == match_id))
+        })
     }
 
     /// Newest first, for showing.

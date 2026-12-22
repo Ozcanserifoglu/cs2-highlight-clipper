@@ -3,9 +3,10 @@
 //!
 //! The Steamworks library (`steam_api64.dll`, from Valve's SDK) is built
 //! into the program and written to the app folder on first use. A child
-//! copy of cs2clip (`cs2clip gc-lookup ...`) loads it with app id 730, says
-//! hello to the CS2 Game Coordinator, asks for one match and writes the
-//! `CMsgGCCStrike15_v2_MatchList` reply to a file. Running it in a child
+//! copy of cs2clip (`cs2clip gc-lookup ...`) loads it with app id 730, asks
+//! the CS2 Game Coordinator for one match and writes the
+//! `CMsgGCCStrike15_v2_MatchList` reply to a file, and what happened on the
+//! way to `lookup.log` or `recent.log` next to the library. Running it in a child
 //! keeps Steam's "playing CS2" status to those few seconds, and a stuck
 //! Steam cannot hang the app. The player's password is never involved: the
 //! Steam client that is already signed in does the talking.
@@ -13,9 +14,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use source2_demo::proto::{
-    CMsgGccStrike15V2MatchListRequestFullGameInfo,
+    CMsgGccStrike15V2ClientLogonFatalError, CMsgGccStrike15V2MatchListRequestFullGameInfo,
     CMsgGccStrike15V2MatchListRequestRecentUserGames, Message,
 };
 
@@ -32,7 +33,18 @@ pub const MSG_MATCH_LIST_REQUEST: u32 = 9147;
 /// `k_EMsgGCCStrike15_v2_MatchListRequestRecentUserGames`: the player's
 /// latest matches, as the game's Your Matches tab shows them.
 pub const MSG_RECENT_REQUEST: u32 = 9141;
+/// `k_EMsgGCCStrike15_v2_ClientLogonFatalError`: the Game Coordinator
+/// turned our hello down, for a version it does not take, say.
+pub const MSG_LOGON_FATAL_ERROR: u32 = 9187;
 const PROTOBUF_FLAG: u32 = 0x8000_0000;
+
+/// The CS2 version of October 2026 (`ClientVersion` in its `steam.inf`), for
+/// a PC where the game's own file cannot be read.
+pub const KNOWN_CS2_VERSION: u32 = 2_000_935;
+
+/// How long the child process keeps trying, and how long we wait for it.
+pub const CHILD_TIMEOUT: Duration = Duration::from_secs(35);
+const PARENT_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// A GC message as `ISteamGameCoordinator` takes it: the message type with
 /// the protobuf flag, a header length (0, no header), then the body.
@@ -59,9 +71,28 @@ pub fn unframe(ty: u32, data: &[u8]) -> Option<(u32, &[u8])> {
     Some((id, body))
 }
 
-/// `CMsgClientHello { client_session_need: 1 }`, field 3 as a varint.
-pub fn hello_body() -> Vec<u8> {
-    vec![0x18, 0x01]
+/// `CMsgClientHello` with the game's version. A hello without one got no
+/// welcome from the CS2 Game Coordinator, here and in node-globaloffensive
+/// before its 3.0.1. The other fields (`client_session_need`,
+/// `client_launcher`, `steam_launcher`) are 0, as it sends them.
+pub fn hello_body(version: u32) -> Vec<u8> {
+    let mut out = vec![0x08];
+    let mut v = version;
+    while v >= 0x80 {
+        out.push(v as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+    out.extend_from_slice(&[0x18, 0, 0x20, 0, 0x48, 0]);
+    out
+}
+
+/// `ClientVersion` from CS2's `steam.inf`.
+pub fn client_version(steam_inf: &str) -> Option<u32> {
+    steam_inf
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("ClientVersion="))
+        .and_then(|v| v.trim().parse().ok())
 }
 
 pub fn match_request_body(m: &MatchInfo) -> Vec<u8> {
@@ -89,51 +120,121 @@ pub trait Transport {
     fn poll(&mut self) -> Result<Option<(u32, Vec<u8>)>>;
 }
 
-/// Say hello until the Game Coordinator welcomes us, ask for the match and
-/// return the body of its `MatchList` reply.
-pub fn request_match(t: &mut dyn Transport, m: &MatchInfo, timeout: Duration) -> Result<Vec<u8>> {
-    request(t, MSG_MATCH_LIST_REQUEST, &match_request_body(m), timeout)
+/// When [`request`] does what.
+#[derive(Debug, Clone, Copy)]
+pub struct Pace {
+    /// Wait before the first question; one asked right away can get lost.
+    pub settle: Duration,
+    /// How long to wait for an answer before saying hello.
+    pub direct: Duration,
+    /// Time between repeats after that.
+    pub repeat: Duration,
+    /// When to give up, counted from the start.
+    pub timeout: Duration,
 }
 
-/// Say hello, send `msg` with `body` and return the `MatchList` reply.
-pub fn request(t: &mut dyn Transport, msg: u32, body: &[u8], timeout: Duration) -> Result<Vec<u8>> {
+impl Default for Pace {
+    fn default() -> Self {
+        Pace {
+            settle: Duration::from_secs(1),
+            direct: Duration::from_secs(10),
+            repeat: Duration::from_secs(3),
+            timeout: CHILD_TIMEOUT,
+        }
+    }
+}
+
+/// Send `msg` with `body` and return the body of the `MatchList` reply.
+///
+/// The question goes out without a hello first: that is how boiler-writter
+/// (the tool behind CS Demo Manager) does it. If nothing comes back, we say
+/// hello with the game's `version`, which starts a session of our own, and
+/// ask again. `log` gets one line per step, never anything about the player.
+pub fn request(
+    t: &mut dyn Transport,
+    msg: u32,
+    body: &[u8],
+    version: u32,
+    pace: Pace,
+    log: &mut dyn FnMut(&str),
+) -> Result<Vec<u8>> {
     let start = Instant::now();
     let mut welcomed = false;
-    let mut last_send: Option<Instant> = None;
+    let mut hellos = 0;
+    let mut asked: Option<Instant> = None;
+    let mut refused: Option<String> = None;
+    // A question sent before the welcome may be lost, so ask again after it.
+    let mut again = false;
     loop {
-        let resend = last_send.is_none_or(|at| at.elapsed() >= Duration::from_secs(3));
-        if resend {
-            let (ty, data) = if welcomed {
-                frame(msg, body)
-            } else {
-                frame(MSG_CLIENT_HELLO, &hello_body())
-            };
+        let now = start.elapsed();
+        let hello_time = now >= pace.settle + pace.direct;
+        let ask = match asked {
+            None => now >= pace.settle,
+            Some(at) => again || (hello_time && at.elapsed() >= pace.repeat),
+        };
+        if ask {
+            again = false;
+            if hello_time && !welcomed {
+                let (ty, data) = frame(MSG_CLIENT_HELLO, &hello_body(version));
+                t.send(ty, &data)?;
+                hellos += 1;
+                log(&format!("said hello with version {version}"));
+            }
+            let (ty, data) = frame(msg, body);
             t.send(ty, &data)?;
-            last_send = Some(Instant::now());
+            asked = Some(Instant::now());
+            log(&format!("asked with message {msg}"));
         }
         while let Some((ty, data)) = t.poll()? {
             let Some((id, body)) = unframe(ty, &data) else {
+                log("got a message that could not be read");
                 continue;
             };
+            log(&format!("got message {id}, {} bytes", body.len()));
             match id {
                 MSG_CLIENT_WELCOME if !welcomed => {
                     welcomed = true;
-                    last_send = None;
+                    again = true;
                 }
                 MSG_MATCH_LIST => return Ok(body.to_vec()),
+                MSG_LOGON_FATAL_ERROR => {
+                    let why = refusal(body);
+                    log(&format!("turned down: {why}"));
+                    refused = Some(why);
+                }
                 _ => {}
             }
         }
-        if start.elapsed() > timeout {
-            if welcomed {
-                bail!("Valve's Game Coordinator did not answer about this match");
-            }
+        if hellos > 0
+            && let Some(why) = &refused
+        {
+            bail!("Valve's match service turned the app down ({why})");
+        }
+        if now > pace.timeout {
+            log(if welcomed {
+                "no answer"
+            } else {
+                "no answer, no welcome"
+            });
             bail!(
-                "Valve's Game Coordinator did not answer. Is Steam signed in, and is CS2 \
-                 available on this account?"
+                "Steam is open, but Valve's match service did not answer. If CS2 is running on \
+                 your account, here or on another PC, close it and try again"
             );
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(50).min(pace.repeat));
+    }
+}
+
+/// What a `ClientLogonFatalError` says.
+fn refusal(body: &[u8]) -> String {
+    match CMsgGccStrike15V2ClientLogonFatalError::decode(body) {
+        Ok(e) => match (e.message.filter(|m| !m.trim().is_empty()), e.errorcode) {
+            (Some(m), Some(c)) => format!("{}, code {c}", m.trim()),
+            (Some(m), None) => m.trim().to_string(),
+            (None, Some(c)) => format!("code {c}"),
+            (None, None) => "no reason given".into(),
+        },
+        Err(_) => "no reason given".into(),
     }
 }
 
@@ -148,81 +249,120 @@ impl InAppGc {
     pub fn new() -> Result<Self> {
         Ok(InAppGc {
             exe: std::env::current_exe().context("finding the running program")?,
-            timeout: Duration::from_secs(60),
+            timeout: PARENT_TIMEOUT,
+        })
+    }
+
+    /// Run `cs2clip <command> <output file> <args>` in the Steam folder and
+    /// return the reply it wrote. An error names the step log.
+    fn ask(&self, command: &str, log: &str, args: Vec<String>) -> Result<Vec<u8>> {
+        if !cfg!(windows) {
+            bail!("asking Steam about matches works on Windows only for now");
+        }
+        let dir = crate::fetch::app_dir().join("steam");
+        prepare_dir(&dir)?;
+        let out = tempfile::tempdir().context("making a temp folder")?;
+        let out_file = out.path().join("matchlist.bin");
+        let mut all = vec![command.to_string(), out_file.display().to_string()];
+        all.extend(args);
+        let log = dir.join(log);
+        let _ = std::fs::remove_file(&log);
+        crate::fetch::gc::run_child(
+            &self.exe,
+            &all,
+            &dir,
+            &[("SteamAppId", "730"), ("SteamGameId", "730")],
+            self.timeout,
+            &out_file,
+        )
+        .map_err(|e| {
+            if log.is_file() {
+                let text = format!("{e:#}");
+                anyhow!(
+                    "{}. The steps are in {}",
+                    text.trim_end_matches('.'),
+                    log.display()
+                )
+            } else {
+                e
+            }
         })
     }
 }
 
 impl MatchLookup for InAppGc {
     fn recent(&self, accountid: u32) -> Result<Vec<u8>> {
-        self.recent_list(accountid)
+        self.ask("gc-recent", RECENT_LOG, vec![accountid.to_string()])
     }
 
     fn lookup(&self, m: &MatchInfo) -> Result<Vec<u8>> {
-        if !cfg!(windows) {
-            bail!("asking Steam for demo links works on Windows only for now");
-        }
-        let dir = crate::fetch::app_dir().join("steam");
-        prepare_dir(&dir)?;
-        let out = tempfile::tempdir().context("making a temp folder")?;
-        let out_file = out.path().join("matchlist.bin");
-        let mut args = vec!["gc-lookup".to_string()];
-        args.extend(crate::download::match_args(&out_file, m));
-        crate::fetch::gc::run_child(
-            &self.exe,
-            &args,
-            &dir,
-            &[("SteamAppId", "730"), ("SteamGameId", "730")],
-            self.timeout,
-            &out_file,
-        )
+        self.ask("gc-lookup", LOOKUP_LOG, crate::download::match_args(m))
     }
 }
 
-impl InAppGc {
-    fn recent_list(&self, accountid: u32) -> Result<Vec<u8>> {
-        if !cfg!(windows) {
-            bail!("asking Steam for recent matches works on Windows only for now");
+/// Step logs in the Steam folder, rewritten on every question.
+const RECENT_LOG: &str = "recent.log";
+const LOOKUP_LOG: &str = "lookup.log";
+
+/// The child's side of [`InAppGc`]: load Steamworks, send `msg`, write the
+/// reply to `out`. Expects to run in the folder [`prepare_dir`] filled.
+#[cfg(windows)]
+fn ask_steam(msg: u32, body: &[u8], out: &Path, log_name: &str) -> Result<()> {
+    use std::io::Write;
+    let start = Instant::now();
+    let mut file = std::fs::File::create(log_name).ok();
+    let mut log = |line: &str| {
+        if let Some(f) = &mut file {
+            let _ = writeln!(f, "{:6.1} s  {line}", start.elapsed().as_secs_f32());
         }
-        let dir = crate::fetch::app_dir().join("steam");
-        prepare_dir(&dir)?;
-        let out = tempfile::tempdir().context("making a temp folder")?;
-        let out_file = out.path().join("recent.bin");
-        let args = vec![
-            "gc-recent".to_string(),
-            out_file.display().to_string(),
-            accountid.to_string(),
-        ];
-        crate::fetch::gc::run_child(
-            &self.exe,
-            &args,
-            &dir,
-            &[("SteamAppId", "730"), ("SteamGameId", "730")],
-            self.timeout,
-            &out_file,
-        )
+    };
+    log(&format!("CS Clipper {}", env!("CARGO_PKG_VERSION")));
+    let run = |log: &mut dyn FnMut(&str)| -> Result<()> {
+        let mut client = native::SteamGc::open(Path::new(native::DLL_NAME))?;
+        log("Steam let the app in");
+        let found = client
+            .cs2_folder()
+            .and_then(|d| std::fs::read_to_string(d.join("game/csgo/steam.inf")).ok())
+            .and_then(|t| client_version(&t));
+        log(match found {
+            Some(_) => "read the CS2 version from the game's files",
+            None => "could not read the CS2 version, using a known one",
+        });
+        let version = found.unwrap_or(KNOWN_CS2_VERSION);
+        let reply = request(&mut client, msg, body, version, Pace::default(), log)?;
+        std::fs::write(out, reply).with_context(|| format!("writing {}", out.display()))
+    };
+    let r = run(&mut log);
+    match &r {
+        Ok(()) => log("done"),
+        Err(e) => log(&format!("stopped: {e:#}")),
     }
+    r
+}
+
+#[cfg(not(windows))]
+fn ask_steam(_msg: u32, _body: &[u8], _out: &Path, _log_name: &str) -> Result<()> {
+    bail!("asking Steam about matches works on Windows only for now")
 }
 
 /// The child's side of [`InAppGc::recent`].
-pub fn recent_in_this_process(accountid: u32, out: &Path, timeout: Duration) -> Result<()> {
-    #[cfg(windows)]
-    {
-        let mut client = native::SteamGc::open(Path::new(native::DLL_NAME))?;
-        let body = request(
-            &mut client,
-            MSG_RECENT_REQUEST,
-            &recent_request_body(accountid),
-            timeout,
-        )?;
-        std::fs::write(out, body).with_context(|| format!("writing {}", out.display()))?;
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (accountid, out, timeout);
-        bail!("asking Steam for recent matches works on Windows only for now")
-    }
+pub fn recent_in_this_process(accountid: u32, out: &Path) -> Result<()> {
+    ask_steam(
+        MSG_RECENT_REQUEST,
+        &recent_request_body(accountid),
+        out,
+        RECENT_LOG,
+    )
+}
+
+/// The child's side of [`InAppGc::lookup`].
+pub fn lookup_in_this_process(m: &MatchInfo, out: &Path) -> Result<()> {
+    ask_steam(
+        MSG_MATCH_LIST_REQUEST,
+        &match_request_body(m),
+        out,
+        LOOKUP_LOG,
+    )
 }
 
 /// Write the built in Steamworks library and `steam_appid.txt` to `dir`.
@@ -242,27 +382,10 @@ pub fn prepare_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The child's side: load Steamworks, ask, write the reply to `out`.
-/// Expects to run in the folder [`prepare_dir`] filled.
-pub fn lookup_in_this_process(m: &MatchInfo, out: &Path, timeout: Duration) -> Result<()> {
-    #[cfg(windows)]
-    {
-        let mut client = native::SteamGc::open(Path::new(native::DLL_NAME))?;
-        let body = request_match(&mut client, m, timeout)?;
-        std::fs::write(out, body).with_context(|| format!("writing {}", out.display()))?;
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (m, out, timeout);
-        bail!("asking Steam for demo links works on Windows only for now")
-    }
-}
-
 #[cfg(windows)]
 mod native {
     use std::ffi::{CStr, c_char, c_void};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use anyhow::{Context, Result, bail};
     use libloading::Library;
@@ -322,6 +445,34 @@ mod native {
                     bail!("Steam has no Game Coordinator interface for us");
                 }
                 Ok(SteamGc { lib, gc })
+            }
+        }
+
+        /// Where CS2 is installed, as Steam knows it.
+        pub fn cs2_folder(&self) -> Option<PathBuf> {
+            type Apps = unsafe extern "C" fn() -> *mut c_void;
+            type InstallDir = unsafe extern "C" fn(*mut c_void, u32, *mut c_char, u32) -> u32;
+            // SAFETY: signatures from the SDK's steam_api_flat.h; the buffer
+            // is as long as we say.
+            unsafe {
+                let apps: libloading::Symbol<Apps> =
+                    self.lib.get(b"SteamAPI_SteamApps_v009\0").ok()?;
+                let dir: libloading::Symbol<InstallDir> = self
+                    .lib
+                    .get(b"SteamAPI_ISteamApps_GetAppInstallDir\0")
+                    .ok()?;
+                let apps = apps();
+                if apps.is_null() {
+                    return None;
+                }
+                let mut buf = [0 as c_char; 1024];
+                let n = dir(apps, super::CS2_APP_ID, buf.as_mut_ptr(), buf.len() as u32);
+                if n == 0 {
+                    return None;
+                }
+                buf[buf.len() - 1] = 0;
+                let s = CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned();
+                (!s.is_empty()).then(|| PathBuf::from(s))
             }
         }
 
@@ -399,10 +550,14 @@ mod tests {
     use super::*;
     use crate::fetch::gc::tests::match_list;
 
-    /// A pretend Game Coordinator: welcomes after `hellos` hellos and
-    /// answers the match request.
+    /// A pretend Game Coordinator.
+    #[derive(Default)]
     struct FakeGc {
-        hellos_needed: usize,
+        /// Answers a question that came with no hello before it.
+        answers_strangers: bool,
+        /// Turns every hello down, with this message.
+        refuses: Option<&'static str>,
+        welcomed: bool,
         hellos: usize,
         requests: Vec<Vec<u8>>,
         inbox: VecDeque<(u32, Vec<u8>)>,
@@ -416,15 +571,30 @@ mod tests {
             match id {
                 MSG_CLIENT_HELLO => {
                     self.hellos += 1;
-                    if self.hellos == self.hellos_needed {
-                        // Something unrelated first, as the real GC does.
-                        self.inbox.push_back(frame(4009, b"noise"));
+                    // Like the real one: silence for a hello with no version.
+                    if body.first() != Some(&0x08) {
+                        return Ok(());
+                    }
+                    // Something unrelated first.
+                    self.inbox.push_back(frame(4009, b"noise"));
+                    if let Some(why) = self.refuses {
+                        let e = CMsgGccStrike15V2ClientLogonFatalError {
+                            errorcode: Some(4),
+                            message: Some(why.into()),
+                            ..Default::default()
+                        };
+                        self.inbox
+                            .push_back(frame(MSG_LOGON_FATAL_ERROR, &e.encode_to_vec()));
+                    } else {
+                        self.welcomed = true;
                         self.inbox.push_back(frame(MSG_CLIENT_WELCOME, b""));
                     }
                 }
-                MSG_MATCH_LIST_REQUEST => {
+                MSG_MATCH_LIST_REQUEST | MSG_RECENT_REQUEST => {
                     self.requests.push(body.to_vec());
-                    self.inbox.push_back(frame(MSG_MATCH_LIST, &self.answer));
+                    if self.welcomed || self.answers_strangers {
+                        self.inbox.push_back(frame(MSG_MATCH_LIST, &self.answer));
+                    }
                 }
                 other => panic!("unexpected message {other}"),
             }
@@ -436,8 +606,30 @@ mod tests {
         }
     }
 
+    fn quick() -> Pace {
+        Pace {
+            settle: Duration::from_millis(10),
+            direct: Duration::from_millis(60),
+            repeat: Duration::from_millis(30),
+            timeout: Duration::from_millis(900),
+        }
+    }
+
+    fn ask(gc: &mut dyn Transport, body: &[u8]) -> (Result<Vec<u8>>, String) {
+        let mut lines = Vec::new();
+        let r = request(
+            gc,
+            MSG_MATCH_LIST_REQUEST,
+            body,
+            2_000_935,
+            quick(),
+            &mut |l| lines.push(l.to_string()),
+        );
+        (r, lines.join("\n"))
+    }
+
     #[test]
-    fn hello_welcome_request_reply() {
+    fn asks_without_a_hello_first() {
         let m = crate::download::decode_share_code("CSGO-GADqf-jjyJ8-cSP2r-smZRo-TO2xK").unwrap();
         let answer = match_list(
             m.match_id,
@@ -445,14 +637,14 @@ mod tests {
             3,
         );
         let mut gc = FakeGc {
-            hellos_needed: 1,
-            hellos: 0,
-            requests: vec![],
-            inbox: VecDeque::new(),
+            answers_strangers: true,
             answer: answer.clone(),
+            ..Default::default()
         };
-        let body = request_match(&mut gc, &m, Duration::from_secs(5)).unwrap();
+        let (body, _) = ask(&mut gc, &match_request_body(&m));
+        let body = body.unwrap();
         assert_eq!(body, answer);
+        assert_eq!((gc.hellos, gc.requests.len()), (0, 1));
         let req =
             CMsgGccStrike15V2MatchListRequestFullGameInfo::decode(&gc.requests[0][..]).unwrap();
         assert_eq!(req.matchid, Some(m.match_id));
@@ -460,6 +652,31 @@ mod tests {
         assert_eq!(req.token, Some(u32::from(m.token)));
         let replay = crate::fetch::gc::parse_match_list(&body).unwrap().unwrap();
         assert!(replay.url.unwrap().ends_with(".dem.bz2"));
+    }
+
+    #[test]
+    fn says_hello_with_a_version_when_nothing_comes_back() {
+        let mut gc = FakeGc {
+            answer: match_list(5, None, 3),
+            ..Default::default()
+        };
+        let (body, log) = ask(&mut gc, b"");
+        assert_eq!(body.unwrap(), match_list(5, None, 3));
+        assert_eq!(gc.hellos, 1);
+        assert!(log.contains("hello with version 2000935"), "{log}");
+        assert!(log.contains("got message 4004"), "{log}");
+    }
+
+    #[test]
+    fn passes_on_why_valve_turned_us_down() {
+        let mut gc = FakeGc {
+            refuses: Some("Your game is out of date"),
+            ..Default::default()
+        };
+        let (r, log) = ask(&mut gc, b"");
+        let err = r.unwrap_err().to_string();
+        assert!(err.contains("Your game is out of date, code 4"), "{err}");
+        assert!(log.contains("turned down"), "{log}");
     }
 
     #[test]
@@ -473,17 +690,25 @@ mod tests {
                 Ok(None)
             }
         }
-        let m = crate::download::decode_share_code("CSGO-GADqf-jjyJ8-cSP2r-smZRo-TO2xK").unwrap();
-        let err = request_match(&mut Silent, &m, Duration::from_millis(300)).unwrap_err();
-        assert!(format!("{err}").contains("did not answer"));
+        let (r, log) = ask(&mut Silent, b"");
+        assert!(format!("{}", r.unwrap_err()).contains("did not answer"));
+        assert!(log.ends_with("no answer, no welcome"), "{log}");
+    }
+
+    #[test]
+    fn reads_the_game_version() {
+        let inf = "ClientVersion=2000935\r\nServerVersion=2000935\r\nPatchVersion=1.41.9.2\r\n";
+        assert_eq!(client_version(inf), Some(2_000_935));
+        assert_eq!(client_version("PatchVersion=1.41"), None);
     }
 
     #[test]
     fn framing() {
-        let (ty, data) = frame(MSG_CLIENT_HELLO, &hello_body());
+        let (ty, data) = frame(MSG_CLIENT_HELLO, &hello_body(300));
         assert_eq!(ty, 4006 | 0x8000_0000);
-        assert_eq!(data, [0xa6, 0x0f, 0, 0x80, 0, 0, 0, 0, 0x18, 0x01]);
-        assert_eq!(unframe(ty, &data), Some((4006, &[0x18u8, 0x01][..])));
+        assert_eq!(data[..8], [0xa6, 0x0f, 0, 0x80, 0, 0, 0, 0]);
+        let body = [0x08u8, 0xac, 0x02, 0x18, 0, 0x20, 0, 0x48, 0];
+        assert_eq!(unframe(ty, &data), Some((4006, &body[..])));
         // A header of 3 bytes is skipped.
         let with_header = [ty.to_le_bytes().to_vec(), vec![3, 0, 0, 0, 9, 9, 9, 7]].concat();
         assert_eq!(unframe(ty, &with_header), Some((4006, &[7u8][..])));

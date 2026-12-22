@@ -18,7 +18,7 @@ use cs2_clipper::fetch::gc::SavedReply;
 use cs2_clipper::fetch::net::UreqHttp;
 use cs2_clipper::fetch::steam_login;
 use cs2_clipper::fetch::steamgc::InAppGc;
-use cs2_clipper::fetch::sync::{Ctx, check_steam, import_file};
+use cs2_clipper::fetch::sync::{Ctx, check_steam, fetch_demos, import_file};
 use cs2_clipper::fetch::watch::FolderWatcher;
 use cs2_clipper::fetch::{Account, Entry, Library, Source, Status, app_dir};
 use cs2_clipper::install::{self, Place};
@@ -54,6 +54,11 @@ where
 
 /// How often the app looks whether the player is away.
 const AUTO_EVERY: Duration = Duration::from_secs(30);
+
+/// The player's own match history on Steam, on the Competitive tab. It goes
+/// further back than the 8 matches Steam gives the app.
+const STEAM_HISTORY: &str =
+    "https://steamcommunity.com/my/gcpd/730?tab=matchhistorycompetitivepermap";
 
 /// How often the watched folder is read.
 const POLL_EVERY: Duration = Duration::from_secs(3);
@@ -100,6 +105,10 @@ pub struct MatchesView {
     watcher: Option<FolderWatcher>,
     next_poll: Option<Instant>,
     queue: VecDeque<PathBuf>,
+    /// Listed matches whose demo the player asked for, by library key.
+    pub wanted: Vec<String>,
+    /// The ones being downloaded now.
+    getting: Vec<String>,
     pub message: Option<(String, bool)>,
     /// Best moments across the library, worked out when it loads.
     pub best: BestView,
@@ -138,6 +147,8 @@ impl Default for MatchesView {
             watcher: None,
             next_poll: None,
             queue: VecDeque::new(),
+            wanted: Vec::new(),
+            getting: Vec::new(),
             message: None,
             best: BestView::default(),
         }
@@ -409,12 +420,45 @@ impl MatchesView {
             .map_err(|e| format!("{e:#}"))
             .and_then(|r| {
                 // A problem with nothing found is an error: show it in red.
-                if r.problem.is_some() && r.new_codes == 0 {
+                if r.problem.is_some() && r.new_codes + r.listed == 0 {
                     Err(r.sentence())
                 } else {
                     Ok(r.sentence())
                 }
             })
+        });
+    }
+
+    /// Download the demos the player asked for on the list.
+    fn get_wanted(&mut self, ctx: &egui::Context, settings: &Settings) {
+        let keys = std::mem::take(&mut self.wanted);
+        if !self.save_account() {
+            return;
+        }
+        let settings = settings.clone();
+        self.getting.clone_from(&keys);
+        self.start(ctx, move |home, log| {
+            let http = UreqHttp::default();
+            let gc = InAppGc::new().map_err(|e| format!("{e:#}"))?;
+            let r = fetch_demos(
+                &mut Ctx {
+                    dir: home,
+                    http: &http,
+                    gc: &gc,
+                    settings: &settings,
+                    analyze: true,
+                    max_codes: 0,
+                    pause: Duration::ZERO,
+                    log,
+                },
+                &keys,
+            )
+            .map_err(|e| format!("{e:#}"))?;
+            if r.problem.is_some() && r.downloaded == 0 {
+                Err(r.demo_sentence())
+            } else {
+                Ok(r.demo_sentence())
+            }
         });
     }
 
@@ -498,6 +542,7 @@ impl MatchesView {
             }
             if let Some(r) = done {
                 self.job = None;
+                self.getting.clear();
                 self.message = Some(match r {
                     Ok(s) => (s, false),
                     Err(e) => (e, true),
@@ -551,6 +596,9 @@ impl MatchesView {
             let files: Vec<PathBuf> = self.queue.drain(..).collect();
             self.import(ctx, settings, files);
         }
+        if !self.wanted.is_empty() && !self.busy() {
+            self.get_wanted(ctx, settings);
+        }
     }
 
     /// Draw the screen. Returns a demo to open in the highlights screen.
@@ -587,7 +635,7 @@ impl MatchesView {
             relay || !a.steam_api_key.trim().is_empty(),
             !a.steamid.trim().is_empty(),
             !a.auth_code.trim().is_empty(),
-            // Optional: the first check asks Steam for the latest match.
+            // Optional: the first check starts from Steam's own list.
             true,
         ];
         let n_done = done.iter().filter(|d| **d).count();
@@ -609,9 +657,9 @@ impl MatchesView {
         });
         ui.label(
             RichText::new(
-                "Valve keeps matchmaking and Premier demos for about a month. With these \
-                 filled in, the app finds your new matches and downloads them while Steam \
-                 is open on this PC.",
+                "Valve keeps Competitive and Premier demos for about a month. With these \
+                 filled in, the app lists your last 8 matches and downloads each new one, \
+                 while Steam is open on this PC.",
             )
             .small()
             .color(MUTED),
@@ -664,8 +712,8 @@ impl MatchesView {
             "Last share code",
             &mut self.account.last_share_code,
             false,
-            "Optional. Leave it empty and the first check asks Steam for your latest match. \
-             The app moves it forward on its own.",
+            "Optional. The app fills it in and moves it forward. Paste the code of an older \
+             match to list the ones you played after it, up to 30 days back.",
         );
 
         ui.add_space(6.0);
@@ -931,6 +979,8 @@ impl MatchesView {
                     .color(MUTED),
                 );
             });
+            ui.add_space(24.0);
+            self.older_matches(ui);
             return None;
         }
 
@@ -940,19 +990,66 @@ impl MatchesView {
         }
 
         let mut open = None;
+        let mut want = None;
         let entries: Vec<Entry> = self.library.newest_first().into_iter().cloned().collect();
         ScrollArea::vertical()
             .id_salt("library")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for e in &entries {
-                    if let Some(p) = entry_card(ui, e) {
-                        open = Some(p);
+                    let demo = if self.getting.contains(&e.key) {
+                        DemoState::Getting
+                    } else if self.wanted.contains(&e.key) {
+                        DemoState::Queued
+                    } else {
+                        DemoState::Idle
+                    };
+                    match entry_card(ui, e, demo) {
+                        Some(Pressed::Open(p)) => open = Some(p),
+                        Some(Pressed::Get) => want = Some(e.key.clone()),
+                        None => {}
                     }
                     ui.add_space(6.0);
                 }
+                self.older_matches(ui);
             });
+        self.wanted.extend(want);
         open
+    }
+
+    /// What the list cannot hold, and where to get it.
+    fn older_matches(&mut self, ui: &mut egui::Ui) {
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Missing a match?").strong());
+            ui.label(
+                RichText::new(
+                    "Steam gives the app your last 8 Competitive and Premier matches. Your match \
+                     history on Steam goes further back: download a replay there, while Valve \
+                     still has it, and the watched folder picks it up. FACEIT demos come in the \
+                     same way, with Watch Demo in the match room.",
+                )
+                .small()
+                .color(MUTED),
+            );
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Open my match history on Steam")
+                    .on_hover_text(
+                        "Opens in your browser, on the Competitive tab. Premier has its own tab. \
+                         Steam may ask you to sign in",
+                    )
+                    .clicked()
+                    && let Err(e) = steam_login::open_browser(STEAM_HISTORY)
+                {
+                    self.message = Some((format!("{e:#}"), true));
+                }
+                if !self.watching && ui.button("Watch my download folder").clicked() {
+                    let _ = self.save_account();
+                    self.set_watching(true);
+                }
+            });
+        });
     }
 }
 
@@ -1101,14 +1198,27 @@ fn status_color(s: Status) -> egui::Color32 {
     match s {
         Status::Analyzed => GREEN,
         Status::Downloaded | Status::Waiting => BLUE,
-        Status::Expired => MUTED,
+        Status::Listed | Status::Expired => MUTED,
         Status::Failed => RED,
     }
 }
 
-/// One library row. Returns the demo path when Open was pressed.
-fn entry_card(ui: &mut egui::Ui, e: &Entry) -> Option<PathBuf> {
-    let mut open = None;
+/// Where a match's demo is on its way to this PC.
+#[derive(Clone, Copy)]
+enum DemoState {
+    Idle,
+    Queued,
+    Getting,
+}
+
+enum Pressed {
+    Open(PathBuf),
+    Get,
+}
+
+/// One library row. Returns the button that was pressed.
+fn entry_card(ui: &mut egui::Ui, e: &Entry, state: DemoState) -> Option<Pressed> {
+    let mut pressed = None;
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -1166,13 +1276,33 @@ fn entry_card(ui: &mut egui::Ui, e: &Entry) -> Option<PathBuf> {
                         .on_disabled_hover_text("The demo file is gone")
                         .clicked()
                     {
-                        open = Some(demo.clone());
+                        pressed = Some(Pressed::Open(demo.clone()));
+                    }
+                });
+            } else if e.can_fetch() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match state {
+                    DemoState::Idle => {
+                        if ui
+                            .add(theme::primary("Get demo"))
+                            .on_hover_text(
+                                "Downloads this match's demo from Valve and looks for moments",
+                            )
+                            .clicked()
+                        {
+                            pressed = Some(Pressed::Get);
+                        }
+                    }
+                    DemoState::Queued => {
+                        ui.label(RichText::new("Queued").color(MUTED));
+                    }
+                    DemoState::Getting => {
+                        ui.spinner();
                     }
                 });
             }
         });
     });
-    open
+    pressed
 }
 
 /// Show `dir` in Explorer (Finder, the file manager), making it first.

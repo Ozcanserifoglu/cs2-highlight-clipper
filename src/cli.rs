@@ -608,11 +608,7 @@ pub fn run() -> Result<ExitCode> {
         }
         Cmd::Update { check } => return self_update(check),
         Cmd::GcRecent { out, accountid } => {
-            cs2_clipper::fetch::steamgc::recent_in_this_process(
-                accountid,
-                &out,
-                Duration::from_secs(50),
-            )?;
+            cs2_clipper::fetch::steamgc::recent_in_this_process(accountid, &out)?;
         }
         Cmd::GcLookup {
             out,
@@ -625,7 +621,7 @@ pub fn run() -> Result<ExitCode> {
                 outcome_id,
                 token,
             };
-            lookup_in_this_process(&m, &out, Duration::from_secs(50))?;
+            lookup_in_this_process(&m, &out)?;
         }
     }
     Ok(ExitCode::SUCCESS)

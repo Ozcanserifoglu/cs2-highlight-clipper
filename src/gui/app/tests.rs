@@ -202,6 +202,11 @@ fn matches_screen_lists_the_library_and_opens_a_demo() {
     let mut waiting = Entry::new("CSGO-y".into(), Source::Valve, 1_766_275_100);
     waiting.note = "Valve has no demo link for this match yet".into();
     lib.add(waiting);
+    let mut listed = Entry::new("CSGO-z".into(), Source::Valve, 1_766_275_000);
+    listed.map = Some("de_ancient".into());
+    listed.played_at = Some(1_766_188_800);
+    listed.status = Status::Listed;
+    lib.add(listed);
     lib.save(home.path()).unwrap();
 
     let mut app = matches_app(home.path());
@@ -210,6 +215,11 @@ fn matches_screen_lists_the_library_and_opens_a_demo() {
     h.run();
     h.get_by_label("de_inferno  ·  2025-12-21");
     h.get_by_label("Valve has no demo link for this match yet");
+    // An earlier match is listed with its date; its demo comes on request.
+    h.get_by_label("de_ancient  ·  2025-12-20");
+    h.get_by_label("not downloaded");
+    assert_eq!(h.get_all_by_label("Get demo").count(), 2);
+    h.get_by_label("Missing a match?");
     h.get_by_label("Open").click();
     h.run();
     let s = h.state();

@@ -84,7 +84,7 @@ pub fn pending(lib: &Library, s: &AutoSettings) -> Vec<(String, Vec<Candidate>)>
     let (all, _) = best::collect(lib);
     lib.newest_first()
         .into_iter()
-        .filter(|e| e.status == Status::Analyzed && e.rendered_at.is_none())
+        .filter(|e| e.status == Status::Analyzed && e.rendered_at.is_none() && !e.earlier)
         .filter(|e| e.demo.as_ref().is_some_and(|d| d.is_file()))
         .take(s.matches_per_run)
         .map(|e| {
@@ -219,6 +219,13 @@ mod tests {
         done.status = Status::Analyzed;
         done.rendered_at = Some(5);
         lib.add(done);
+        let mut earlier = lib.entries[0].clone();
+        earlier.key = "earlier".into();
+        earlier.demo = Some(dir.path().join("earlier.dem"));
+        earlier.summary = None;
+        std::fs::write(dir.path().join("earlier.dem"), b"x").unwrap();
+        earlier.earlier = true;
+        lib.add(earlier);
 
         let p = pending(&lib, &AutoSettings::default());
         assert_eq!(p.len(), 2);

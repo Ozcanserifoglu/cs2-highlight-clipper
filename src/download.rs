@@ -79,10 +79,9 @@ pub fn encode_share_code(m: &MatchInfo) -> String {
     format!("CSGO-{}", parts.join("-"))
 }
 
-/// Arguments for one match lookup: `<output file> <match id> <outcome id> <token>`.
-pub fn match_args(out_file: &Path, m: &MatchInfo) -> Vec<String> {
+/// Arguments for one match lookup: `<match id> <outcome id> <token>`.
+pub fn match_args(m: &MatchInfo) -> Vec<String> {
     vec![
-        out_file.display().to_string(),
         m.match_id.to_string(),
         m.outcome_id.to_string(),
         m.token.to_string(),
