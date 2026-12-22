@@ -21,14 +21,14 @@ CS Clipper is written in Rust and ships as one Windows program, `cs2clip.exe`. S
 | Reading `.dem`, `.dem.gz`, `.dem.zst` and `.dem.bz2` | Works. Positions, view angles and the spotted mask match demoparser2 on 2986 samples with zero difference |
 | Finding and scoring peeks | Works, covered by unit tests and one real demo |
 | Clutches (1v1 to 1v5) and multikills | Works on the same tests and demo. Round winners come from the demo's `round_end` event |
-| Desktop app | Works on Linux. Builds on Windows in CI; nobody has clicked through it there yet |
-| Recording plan (ticks, POVs, CS2 console commands, ffmpeg) | Works. The console commands have not been tried in the game |
-| Sending commands to CS2 (`-netconport`) | Written, not yet tried against today's CS2 |
+| Desktop app | Works on Windows and Linux |
+| Recording plan (ticks, POVs, CS2 console commands, ffmpeg) | Works. The console commands have recorded real matches in CS2 (December 2026) |
+| Sending commands to CS2 (`-netconport`) | Works in today's CS2 (December 2026) |
 | Recording the CS2 window (ffmpeg `gfxcapture`, fetched on first use) | Recording and sound work in the real game. Recording only the window is new and has not been tried there yet |
-| Finished videos with ffmpeg (full, side by side, vertical, captions, watermark, montage) | Works, tested with the real ffmpeg on generated video |
+| Finished videos with ffmpeg (full, side by side, vertical, captions, watermark, montage) | Works on recordings from the real game. The tests run the real ffmpeg on generated video |
 | Your best across matches, usual level, montage plan | Works, tested on the public demo |
 | Downloading Valve demos | Written and tested with canned Steam replies. In 0.10.0 the Game Coordinator did not answer a real Steam client; the new way of asking has not run against one yet |
-| Updates from inside the app | Written and tested with canned GitHub replies. Needs the repository to be public |
+| Updates from inside the app | Written and tested with canned GitHub replies. The repository is public, so the app can see new releases |
 | FACEIT | FACEIT has closed its download API. The app watches your Downloads folder and imports each demo you download from the match room |
 
 ## Download
@@ -317,7 +317,7 @@ settle_s = 2.0
 
 ## Console commands
 
-The plan holds, for each moment, the tick to jump to, whose eyes to watch, how long to record and the console commands. The defaults are `playdemo`, `demo_gototick`, `spec_mode`, `spec_player`, `demo_resume` and `demo_pause`, and the `[record]` section of `clipper.toml` can replace any of them. These commands have not been tried against the current game yet, so expect to adjust them on the first run.
+The plan holds, for each moment, the tick to jump to, whose eyes to watch, how long to record and the console commands. The defaults are `playdemo`, `demo_gototick`, `spec_mode`, `spec_player`, `demo_resume` and `demo_pause`, and the `[record]` section of `clipper.toml` can replace any of them. The defaults worked in CS2 in December 2026. If a CS2 update changes a command, you can replace it there without waiting for a new version.
 
 ## Where demos come from
 
@@ -343,13 +343,12 @@ CI (`.github/workflows/ci.yml`) runs rustfmt, clippy with warnings as errors and
 ## Not checked yet
 
 - A real run of the download flow. The Game Coordinator exchange and every step after it are tested on canned replies, but no real Steam client has answered yet. Neither has a run while CS2 is open.
-- The in-app update on a real release. It needs the repository to be public first.
+- The update inside the app from one published release to the next. The tests cover it with canned GitHub replies.
 - The demo link format and its host. The app accepts any `http` or `https` link that Valve's reply carries.
-- Whether `spec_player` and `-netconport` still work in today's CS2.
-- A recording against the real game. The whole path is tested with a fake CS2 console and a test pattern in place of the screen. Whether `gfxcapture` gets the CS2 window in every window mode is open.
+- Recording only the CS2 window in the real game. The recordings made there so far, with the views and the sound right, took the whole screen. Whether `gfxcapture` gets the window in every window mode is open too.
 - Whether 2 s after `demo_gototick` is enough for the picture to settle before recording starts.
 - How far the `spotted` flag lags behind real sight. The 120 ms floor is a guess from one demo.
-- The app on Windows and macOS. It builds on Windows in CI, but nobody has used it there.
+- The app on macOS.
 - The score weights, which have seen a single demo.
 - Clutch and multikill thresholds. The test demo has one won clutch (a 1v1), two lost ones and three 2Ks, so the 1v3 to 1v5 scores and anything above a 2K have only been tested on made up rounds.
 
