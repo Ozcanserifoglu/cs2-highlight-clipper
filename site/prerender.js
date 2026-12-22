@@ -5,11 +5,12 @@
 // - inlines the stylesheet, so nothing holds back the first paint
 // - preloads the headline font
 // - writes 404.html, which GitHub Pages serves with a real 404 status
-// - writes robots.txt, sitemap.xml and the share image of each guide
+// - writes robots.txt, sitemap.xml, llms.txt and the share image of each guide
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { shareImage } from "./share-image.js";
 import { INDEXNOW_KEY, siteUrl } from "./site-config.js";
+import { llmsText } from "./src/seo.js";
 
 const dist = (p) => new URL(`./dist/${p}`, import.meta.url);
 const { pages } = await import(new URL("./dist-ssr/entry-server.js", import.meta.url));
@@ -82,6 +83,7 @@ writeFileSync(
   `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join("\n")}\n</urlset>\n`,
 );
 writeFileSync(dist("robots.txt"), `User-agent: *\nAllow: /\n\nSitemap: ${siteUrl}sitemap.xml\n`);
+writeFileSync(dist("llms.txt"), llmsText(siteUrl, list));
 writeFileSync(dist(`${INDEXNOW_KEY}.txt`), INDEXNOW_KEY);
 
 rmSync(new URL("./dist-ssr", import.meta.url), { recursive: true });
