@@ -125,8 +125,8 @@ export const faq = [
           </li>
         </ol>
         <p>
-          The first check asks Steam for your latest match and starts from there. If that fails, paste the share code of
-          one recent match; the same Steam page shows it.
+          The first check lists the last 8 Competitive and Premier matches Steam keeps for you. Press <b>Get demo</b> on
+          the ones you want; matches you play after that download on their own.
         </p>
         <p>
           Steam has to be open on the same PC while the app fetches demos. For those few seconds Steam shows you as
@@ -148,7 +148,7 @@ export const faq = [
           this in a terminal and compare the two values:
         </p>
         <p>
-          <code>certutil -hashfile cs2clip-v0.10.0-windows-x64.exe SHA256</code>
+          <code>certutil -hashfile cs2clip-v0.11.0-windows-x64.exe SHA256</code>
         </p>
         <p>Put the name of the file you downloaded in place of the one above.</p>
       </>
