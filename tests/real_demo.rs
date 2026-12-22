@@ -69,12 +69,15 @@ fn mirage_test_demo() {
         .filter(|m| m.has_kind(HighlightKind::MultiKill))
         .count();
     assert_eq!(multi, 3);
-    // Victim POVs only for good shots, and never longer than the killer's.
+    // Victim POVs only for good shots and kills more than 6 s from all of
+    // those, and never longer than the killer's.
     for m in &moments {
         let killer = &m.povs[0];
         for v in m.povs.iter().filter(|p| p.role == PovRole::Victim) {
             let k = m.kills.iter().find(|k| k.victim == v.slot).unwrap();
-            assert!(k.good_shot);
+            let mut good = m.kills.iter().filter(|g| g.good_shot);
+            let alone = good.all(|g| g.tick.abs_diff(k.tick) > tl.ticks(6.0));
+            assert!(k.good_shot || alone);
             assert!(v.start_tick >= killer.start_tick && v.end_tick <= killer.end_tick);
         }
     }

@@ -221,8 +221,11 @@ impl NoOverlay {
     pub fn of(pid: u32) -> NoOverlay {
         let shared = Arc::new(Watch::default());
         let watch = shared.clone();
-        let look = move || {
-            let (closed, stuck) = close_overlays(pid);
+        // Overlays that were there on the last look. One that Steam is still
+        // starting is left until the next look, so that Steam gets it started.
+        let mut known = None;
+        let mut look = move || {
+            let (closed, stuck) = close_overlays(pid, &mut known);
             watch.closed.fetch_add(closed, Ordering::Relaxed);
             watch.stuck.fetch_or(stuck, Ordering::Relaxed);
             closed
@@ -264,9 +267,11 @@ impl Drop for NoOverlay {
 }
 
 /// End the overlay processes of the game with process id `pid`, and of no
-/// other game. Returns how many, and whether one would not end.
+/// other game. Leaves those not in `known`, unless that is `None`, and then
+/// puts all it saw there. Returns how many it ended, and whether one would
+/// not end.
 #[cfg(windows)]
-fn close_overlays(pid: u32) -> (u32, bool) {
+fn close_overlays(pid: u32, known: &mut Option<Vec<u32>>) -> (u32, bool) {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -298,8 +303,13 @@ fn close_overlays(pid: u32) -> (u32, bool) {
         }
         CloseHandle(all);
     }
+    let ids = found.iter().map(|f| f.0).collect();
+    let before = known.replace(ids);
     let (mut closed, mut stuck) = (0, false);
     for (id, parent) in found {
+        if before.as_ref().is_some_and(|b| !b.contains(&id)) {
+            continue;
+        }
         // SAFETY: the handle is checked, used for this process only and closed.
         unsafe {
             let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE;
@@ -325,7 +335,7 @@ fn close_overlays(pid: u32) -> (u32, bool) {
 }
 
 #[cfg(not(windows))]
-fn close_overlays(_pid: u32) -> (u32, bool) {
+fn close_overlays(_pid: u32, _known: &mut Option<Vec<u32>>) -> (u32, bool) {
     (0, false)
 }
 
