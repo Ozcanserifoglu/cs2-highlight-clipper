@@ -732,7 +732,7 @@ impl MatchesView {
         ui.label(
             RichText::new(
                 "A demo is match data, not video, so the app opens it in CS2 and records \
-                 the screen while each moment plays. CS2 opens by itself in insecure mode \
+                 the game while each moment plays. CS2 opens by itself in insecure mode \
                  (VAC off, no matchmaking) and closes when the clips are done; start CS2 \
                  normally to play. The app gets ffmpeg by itself the first time.",
             )

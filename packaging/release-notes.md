@@ -1,6 +1,6 @@
 CS Clipper, <https://csclipper.com>.
 
-New in 0.10.0: clips have sound. The app records what CS2 plays and nothing else, so Discord and music stay out of your clips. The demo playback bar at the bottom and the green numbers at the top right no longer show up in the video. Your own CS2 settings go back to what they were when the clips are done.
+New in 0.10.0: clips have sound. The app records what CS2 plays and nothing else, so Discord and music stay out of your clips. The demo playback bar at the bottom and the green numbers at the top right no longer show up in the video, and neither do Windows notifications, Steam messages or programs in front of CS2: the app now records only the game's window. Your own CS2 settings go back to what they were when the clips are done.
 
 Also in 0.10.0: a new caption and a watermark. **Overlay** in the sidebar has four looks for the caption, eight animations, colours, sizes and positions, and shows them moving on a frame of your newest clip. Put your name, your own image or the CS Clipper logo on your videos as a watermark; it stays off until you pick one. **Redo the videos** on My clips makes older clips again with the new overlay, without recording them again. Text in Watch and cut has the same animations, four fonts and its own watermark switch.
 

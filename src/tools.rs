@@ -69,6 +69,15 @@ pub fn has_filter(ffmpeg: &Path, filter: &str) -> bool {
         })
 }
 
+/// What this ffmpeg says about a filter and its options.
+pub fn filter_help(ffmpeg: &Path, filter: &str) -> String {
+    command(ffmpeg)
+        .args(["-hide_banner", "-h", &format!("filter={filter}")])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
 /// ffmpeg without downloading: the path from the settings, the app's own
 /// copy, then the one on PATH. `need`: a filter it must have.
 pub fn find(app_dir: &Path, configured: &str, need: Option<&str>) -> Option<Tools> {

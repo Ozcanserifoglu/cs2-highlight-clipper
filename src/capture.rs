@@ -1,16 +1,17 @@
-//! Records the screen while CS2 plays a moment, with ffmpeg and nothing else.
+//! Records CS2 while it plays a moment, with ffmpeg and nothing else.
 //!
-//! On Windows the default input is ffmpeg's `ddagrab`, which reads the
-//! monitor through Desktop Duplication, the same way Windows' own screen
-//! recorders do. CS2 should run in fullscreen windowed or windowed mode on
-//! that monitor. Each view is written to its own `.mkv` file, which stays
+//! On Windows the input is ffmpeg's `gfxcapture`, which gets the picture of
+//! one window from Windows (Windows Graphics Capture), so notifications and
+//! other windows in front of CS2 stay out. When Windows hands over nothing
+//! for the CS2 window, the app reads the whole monitor with `ddagrab`
+//! (Desktop Duplication) instead. Each view is written to its own `.mkv` file, which stays
 //! playable even if the recording is cut short.
 //!
 //! The sound comes from [`crate::sound`], next to ffmpeg. ffmpeg prints the
 //! time of day at its first frame, so the sound can be cut to start with the
 //! picture and joined to the `.mkv` when the view is done.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
@@ -27,6 +28,8 @@ use crate::tools::command;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CaptureSettings {
+    /// Record only the CS2 window. Off: the whole monitor.
+    pub window: bool,
     /// Which monitor to record, 0 for the main one.
     pub monitor: u32,
     pub framerate: u32,
@@ -137,6 +140,7 @@ const SAY_START: &str = "setpts='PTS+0*if(eq(N,0),print(time(0),16),0)'";
 impl Default for CaptureSettings {
     fn default() -> Self {
         CaptureSettings {
+            window: true,
             monitor: 0,
             framerate: 60,
             input: Vec::new(),
@@ -157,12 +161,36 @@ impl CaptureSettings {
         self.input.is_empty().then_some("ddagrab")
     }
 
-    /// The ffmpeg arguments that record to `out`.
-    pub fn args(&self, out: &Path) -> Vec<String> {
+    /// The filter that films `window`. It asks for twice the frames and lets
+    /// ffmpeg pick, because Windows hands them over at uneven times.
+    fn window_input(&self, window: Window) -> String {
+        format!(
+            "gfxcapture=hwnd={}:capture_cursor=0:max_framerate={}:width=-2:height=-2{}",
+            window.handle,
+            self.framerate * 2,
+            // Without this, newer versions start with black frames.
+            if window.can_repeat {
+                ":dup_frames=0"
+            } else {
+                ""
+            }
+        )
+    }
+
+    /// The ffmpeg arguments that record `window`, or the monitor, to `out`.
+    pub fn args(&self, out: &Path, window: Option<Window>) -> Vec<String> {
         let mut a: Vec<String> = ["-y", "-hide_banner", "-loglevel", "error", "-nostats"]
             .map(String::from)
             .to_vec();
-        if self.input.is_empty() {
+        if let Some(w) = window.filter(|_| self.input.is_empty()) {
+            a.extend(["-f", "lavfi", "-i"].map(String::from));
+            a.push(self.window_input(w));
+            a.push("-vf".into());
+            a.push(format!(
+                "fps={},hwdownload,format=bgra,{SAY_START}",
+                self.framerate
+            ));
+        } else if self.input.is_empty() {
             a.extend([
                 "-f".into(),
                 "lavfi".into(),
@@ -189,6 +217,63 @@ impl CaptureSettings {
     }
 }
 
+/// A window to film.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub handle: u64,
+    /// Whether this ffmpeg repeats frames of a window that shows nothing new.
+    pub can_repeat: bool,
+}
+
+/// What a trial recording has to show before a window is filmed.
+const TRIAL_FRAMES: usize = 60;
+const TRIAL_WAIT: Duration = Duration::from_secs(5);
+
+/// Try `input` with `filter` for a moment: an error when it brings no steady
+/// stream of frames, or only black ones. Windows does both for some games in
+/// exclusive fullscreen.
+fn try_out(ffmpeg: &Path, input: &str, filter: &str) -> Result<()> {
+    const PIXELS: usize = 16 * 9;
+    let mut child = command(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        .args(["-f", "lavfi", "-i", input, "-vf"])
+        .arg(format!("{filter}scale=16:9:flags=area,format=gray"))
+        .args(["-fps_mode", "passthrough", "-frames:v"])
+        .arg(TRIAL_FRAMES.to_string())
+        .args(["-f", "rawvideo", "-"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("starting {}", ffmpeg.display()))?;
+    let frames = child.stdout.take().map(|mut o| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = o.read_to_end(&mut b);
+            b
+        })
+    });
+    let end = Instant::now() + TRIAL_WAIT;
+    while child.try_wait()?.is_none() && Instant::now() < end {
+        sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let frames = frames.and_then(|f| f.join().ok()).unwrap_or_default();
+    if frames.len() < TRIAL_FRAMES * PIXELS {
+        let mut said = Vec::new();
+        if let Some(e) = child.stderr.as_mut() {
+            let _ = e.take(2048).read_to_end(&mut said);
+        }
+        let said = String::from_utf8_lossy(&said);
+        let first = said.lines().next().unwrap_or_default().trim();
+        bail!("only {} frames came. {first}", frames.len() / PIXELS);
+    }
+    if frames.iter().all(|p| *p <= 18) {
+        bail!("the picture was black");
+    }
+    Ok(())
+}
+
 /// Records each view with an ffmpeg process of its own.
 pub struct FfmpegRecorder {
     ffmpeg: PathBuf,
@@ -197,6 +282,10 @@ pub struct FfmpegRecorder {
     real_time: bool,
     running: Option<Running>,
     sound: Option<Box<dyn Sound>>,
+    /// The process id of the CS2 the app opened.
+    cs2: Option<u32>,
+    /// Whether its window can be filmed, once that has been tried.
+    films_window: Option<bool>,
     /// Notes not passed on yet, and every note so far.
     notes: Vec<String>,
     noted: Vec<String>,
@@ -254,6 +343,8 @@ impl FfmpegRecorder {
             real_time,
             running: None,
             sound: None,
+            cs2: None,
+            films_window: None,
             notes: Vec::new(),
             noted: Vec::new(),
         }
@@ -264,13 +355,57 @@ impl FfmpegRecorder {
         self.sound = Some(sound);
     }
 
-    /// Record the sound of the CS2 that the app opened, and nothing else on
-    /// the PC. Without a process to listen to, the clips stay silent.
-    pub fn listen_to_cs2(&mut self, pid: Option<u32>, log: &mut dyn FnMut(&str)) {
+    /// Record the picture and the sound of the CS2 that the app opened, and
+    /// nothing else on the PC. Without a process to go by, the clips show the
+    /// whole monitor and stay silent.
+    pub fn film_cs2(&mut self, pid: Option<u32>, log: &mut dyn FnMut(&str)) {
+        self.cs2 = pid;
         match pid {
             #[cfg(windows)]
             Some(pid) => self.listen_to(Box::new(crate::sound::ProcessSound::new(pid))),
             _ => log("Recording without sound: the app did not find the CS2 it opened"),
+        }
+    }
+
+    /// The CS2 window, when it can be filmed on its own.
+    fn window(&mut self) -> Option<Window> {
+        let pid = self
+            .cs2
+            .filter(|_| self.settings.window && self.settings.input.is_empty())?;
+        if !crate::cs2::close_steam_overlay(pid) {
+            self.note(
+                "Steam messages can show up in the clips. To keep them out, turn off the Steam \
+                 overlay for CS2 in Steam: Properties, General."
+                    .into(),
+            );
+        }
+        if self.films_window == Some(false) {
+            return None;
+        }
+        let tried = crate::cs2::window_of(pid)
+            .context("CS2 has no window")
+            .and_then(|handle| {
+                let window = Window {
+                    handle,
+                    can_repeat: crate::tools::filter_help(&self.ffmpeg, "gfxcapture")
+                        .contains("dup_frames"),
+                };
+                if self.films_window.is_none() {
+                    let input = self.settings.window_input(window);
+                    try_out(&self.ffmpeg, &input, "hwdownload,format=bgra,")?;
+                }
+                Ok(window)
+            });
+        self.films_window = Some(tried.is_ok());
+        match tried {
+            Ok(w) => Some(w),
+            Err(e) => {
+                self.note(format!(
+                    "Recording the whole screen, so notifications can show up in the clips. \
+                     The CS2 window could not be recorded alone: {e:#}"
+                ));
+                None
+            }
         }
     }
 
@@ -343,6 +478,7 @@ impl Recorder for FfmpegRecorder {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| file.to_string());
         let out = self.dir.join(format!("{stem}.mkv"));
+        let window = self.window();
         // Before the picture, so that the sound covers all of it.
         let listening = match self.sound.as_mut().map(|s| s.start()) {
             Some(Ok(())) => true,
@@ -354,7 +490,7 @@ impl Recorder for FfmpegRecorder {
         };
         let spawned = unix_now();
         let mut child = command(&self.ffmpeg)
-            .args(self.settings.args(&out))
+            .args(self.settings.args(&out, window))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -457,7 +593,7 @@ mod tests {
             monitor: 1,
             ..Default::default()
         };
-        let a = s.args(Path::new("x.mkv"));
+        let a = s.args(Path::new("x.mkv"), None);
         assert!(
             a.iter()
                 .any(|x| x == "ddagrab=output_idx=1:framerate=60:draw_mouse=0")
@@ -525,8 +661,60 @@ mod tests {
             input: ["-i", "desktop", "-vf", "hflip"].map(String::from).to_vec(),
             ..Default::default()
         };
-        let a = s.args(Path::new("x.mkv"));
+        let a = s.args(Path::new("x.mkv"), None);
         assert_eq!(a.iter().filter(|x| *x == "-vf").count(), 1);
+    }
+
+    #[test]
+    fn films_the_window_when_there_is_one() {
+        let mut s = CaptureSettings::default();
+        let w = Window {
+            handle: 4242,
+            can_repeat: true,
+        };
+        let a = s.args(Path::new("x.mkv"), Some(w)).join(" ");
+        assert!(a.contains("gfxcapture=hwnd=4242:"), "{a}");
+        assert!(a.contains(":dup_frames=0 -vf fps=60,hwdownload"), "{a}");
+        assert!(!a.contains("ddagrab"), "{a}");
+        // An older ffmpeg does not know dup_frames and would refuse to start.
+        let old = Window {
+            can_repeat: false,
+            ..w
+        };
+        assert!(!s.window_input(old).contains("dup_frames"));
+        // The player's own input comes first.
+        s.input = ["-i", "desktop"].map(String::from).to_vec();
+        let a = s.args(Path::new("x.mkv"), Some(w)).join(" ");
+        assert!(!a.contains("gfxcapture"), "{a}");
+    }
+
+    #[test]
+    fn a_trial_wants_a_live_picture() {
+        if !crate::tools::command("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            eprintln!("ffmpeg not found, skipping");
+            return;
+        }
+        let says = |input: &str| {
+            try_out(Path::new("ffmpeg"), input, "")
+                .err()
+                .map(|e| e.to_string())
+        };
+        assert_eq!(says("testsrc2=r=60"), None);
+        assert_eq!(says("color=black:r=60").unwrap(), "the picture was black");
+        // Three frames and then nothing, like a window that stands still.
+        assert_eq!(
+            says("testsrc2=r=60:d=0.05").unwrap(),
+            "only 3 frames came. "
+        );
+        let missing = says("nosuchfilter").unwrap();
+        assert!(missing.starts_with("only 0 frames came. ["), "{missing}");
+        // Too slow to be a game.
+        let slow = says("testsrc2=r=2,realtime").unwrap();
+        assert!(slow.starts_with("only "), "{slow}");
     }
 
     #[test]

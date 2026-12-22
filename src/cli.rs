@@ -380,7 +380,7 @@ pub fn run() -> Result<ExitCode> {
                         true,
                     );
                     if session.as_ref().is_some_and(|s| s.launched) {
-                        r.listen_to_cs2(cs2_clipper::cs2::process_id(), &mut |l| println!("{l}"));
+                        r.film_cs2(cs2_clipper::cs2::process_id(), &mut |l| println!("{l}"));
                     }
                     Box::new(r)
                 }

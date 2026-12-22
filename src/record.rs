@@ -693,7 +693,7 @@ pub fn record_and_finish(
     let mut cs2 = connect_or_launch(cs2_console, Duration::from_secs(180), log)?;
     cs2.con.transcript_to(&out.join("cs2-console.log"));
     if cs2.launched {
-        rec.listen_to_cs2(crate::cs2::process_id(), log);
+        rec.film_cs2(crate::cs2::process_id(), log);
     }
     log("Loading the demo in CS2");
     let mut clips = Vec::new();

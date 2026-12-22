@@ -24,7 +24,7 @@ CS Clipper is written in Rust and ships as one Windows program, `cs2clip.exe`. S
 | Desktop app | Works on Linux. Builds on Windows in CI; nobody has clicked through it there yet |
 | Recording plan (ticks, POVs, CS2 console commands, ffmpeg) | Works. The console commands have not been tried in the game |
 | Sending commands to CS2 (`-netconport`) | Written, not yet tried against today's CS2 |
-| Recording the screen (ffmpeg `ddagrab`, fetched on first use) | Works end to end with a test pattern in place of the screen and a fake CS2 console. Not yet run against the real game |
+| Recording the CS2 window (ffmpeg `gfxcapture`, fetched on first use) | Recording and sound work in the real game. Recording only the window is new and has not been tried there yet |
 | Finished videos with ffmpeg (full, side by side, vertical, captions, watermark, montage) | Works, tested with the real ffmpeg on generated video |
 | Your best across matches, usual level, montage plan | Works, tested on the public demo |
 | Downloading Valve demos | Written and tested with canned Steam replies. Not yet run against a real Steam client |
@@ -75,7 +75,7 @@ A demo holds positions, aim and shots, not pictures. To get a video, the app ope
 
 You do not set anything up in Steam. When you press **Record**, the app starts its own CS2 through Steam with `-insecure -netconport 2121` and closes it when the clips are done. `-insecure` turns VAC off for that session only; playing a demo does not need VAC, and the app never touches the game's memory or files. Nothing is added to your own launch options, so to play you start CS2 the normal way. Close CS2 before you press Record. The app refuses to record while another CS2 is open, even one with a console port, because that copy may have VAC on.
 
-Keep CS2 in fullscreen windowed or windowed mode on your main monitor; the app records that monitor.
+Fullscreen windowed is the safest display mode for CS2 while the app records.
 
 There is nothing to install. The first time you record, the app downloads ffmpeg (about 200 MB, the static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds)), checks it against the published checksum and keeps it in the app folder. **Check recording setup** in the Recording box on My matches does that ahead of time, without opening CS2. An ffmpeg you already have on PATH is used when it has the `ddagrab` grabber.
 
@@ -150,7 +150,11 @@ opacity = 70            # percent
 idle = "shine"          # still, shine, breathe, corners
 ```
 
-The screen grab lives under `[capture]`: pick another monitor with `monitor = 1`, or set `input` to other ffmpeg input arguments (for example `["-f", "gdigrab", "-framerate", "60", "-i", "desktop"]` for an ffmpeg without `ddagrab`).
+Only the CS2 window is recorded, so Windows notifications and programs in front of the game stay out of the clip. If Windows does not hand over that window, which can happen in exclusive fullscreen, the app records the whole screen and says so. Set CS2 to fullscreen windowed if you see that message.
+
+Steam draws friends' messages into the game's own picture, so the app closes the Steam overlay of the CS2 it opened. The overlay is a separate program and comes back the next time you start CS2. Frame rate counters from AMD, NVIDIA or MSI Afterburner can also be drawn into the game, and the app can't remove those. Turn the counter off while you record; AMD's shortcut is Ctrl+Shift+O.
+
+The capture settings live under `[capture]`. `window = false` records the whole screen, `monitor = 1` picks another monitor for that, and `input` can be set to other ffmpeg input arguments (for example `["-f", "gdigrab", "-framerate", "60", "-i", "desktop"]` for an ffmpeg without `ddagrab`).
 
 Clips have CS2's own sound. The app asks Windows for what CS2 plays and nothing else, so Discord, music and other programs stay out of the clip. This needs Windows 10 version 2004 or later. Side by side and vertical videos use the killer's sound. If the sound can't be recorded, or CS2 played none, the clip is made without it and the app says why.
 
@@ -336,7 +340,7 @@ CI (`.github/workflows/ci.yml`) runs rustfmt, clippy with warnings as errors and
 - The in-app update on a real release. It needs the repository to be public first.
 - The demo link format and its host. The app accepts any `http` or `https` link that Valve's reply carries.
 - Whether `spec_player` and `-netconport` still work in today's CS2.
-- A recording against the real game. The whole path is tested with a fake CS2 console and a test pattern in place of the screen. Whether `ddagrab` sees CS2 in every window mode is open.
+- A recording against the real game. The whole path is tested with a fake CS2 console and a test pattern in place of the screen. Whether `gfxcapture` gets the CS2 window in every window mode is open.
 - Sound from the real game.
 - Whether 2 s after `demo_gototick` is enough for the picture to settle before recording starts.
 - How far the `spotted` flag lags behind real sight. The 120 ms floor is a guess from one demo.
@@ -353,7 +357,7 @@ src/detect/       peeks, multikills and clutches, and their scores; reads only t
 src/plan.rs       moments to recording plan, console commands, ffmpeg
 src/record.rs     drives CS2 through a plan
 src/sound.rs      records what CS2 plays (WASAPI process loopback)
-src/capture.rs    records the screen with ffmpeg
+src/capture.rs    records the CS2 window with ffmpeg
 src/tools.rs      finds ffmpeg, or fetches it on Windows
 src/cs2.rs        opens CS2 for a recording and closes it after
 src/auto.rs       clips while the player is away

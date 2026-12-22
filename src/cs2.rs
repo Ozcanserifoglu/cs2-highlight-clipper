@@ -138,6 +138,80 @@ pub fn process_id() -> Option<u32> {
     cs2_pid(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// The handle of the game window of process `pid`: its largest visible one.
+/// `None` off Windows, or when it has no window worth filming.
+#[cfg(windows)]
+pub fn window_of(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible,
+    };
+    struct Search {
+        pid: u32,
+        best: Option<(i64, u64)>,
+    }
+    unsafe extern "system" fn look(window: HWND, search: LPARAM) -> i32 {
+        // SAFETY: `search` is the pointer to the `Search` below, which lives
+        // until EnumWindows returns, and nothing else uses it meanwhile.
+        let search = unsafe { &mut *(search as *mut Search) };
+        let (mut pid, mut r) = (0, RECT::default());
+        // SAFETY: the calls only read the window and write to the two locals.
+        let seen = unsafe {
+            GetWindowThreadProcessId(window, &mut pid);
+            pid == search.pid && IsWindowVisible(window) != 0 && GetClientRect(window, &mut r) != 0
+        };
+        let area = i64::from(r.right) * i64::from(r.bottom);
+        if seen && area >= 320 * 240 && search.best.is_none_or(|(a, _)| area > a) {
+            search.best = Some((area, window as usize as u64));
+        }
+        1
+    }
+    let mut search = Search { pid, best: None };
+    // SAFETY: `look` matches the signature Windows calls and gets a pointer
+    // that stays valid for the whole call.
+    unsafe { EnumWindows(Some(look), &mut search as *mut Search as LPARAM) };
+    search.best.map(|(_, window)| window)
+}
+
+#[cfg(not(windows))]
+pub fn window_of(_pid: u32) -> Option<u64> {
+    None
+}
+
+/// The PowerShell that ends the Steam overlay of the CS2 with process id
+/// `pid`, and of no other game. Prints how many are left.
+fn overlay_script(pid: u32) -> String {
+    format!(
+        "$o = {{ @(Get-CimInstance Win32_Process -Filter \"Name LIKE 'gameoverlayui%'\" | \
+         Where-Object {{ $_.CommandLine -match '-pid {pid}\\b' -or $_.ParentProcessId -eq {pid} }}) }}\n\
+         & $o | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}\n\
+         Start-Sleep -Milliseconds 300\n\
+         @(& $o).Count"
+    )
+}
+
+/// Close the Steam overlay of the CS2 the app opened. Steam draws friends'
+/// messages into the game's own picture, where no recorder can leave them
+/// out. The overlay is a program of its own next to CS2, so nothing in the
+/// game is touched, and the next CS2 has it again. Returns whether it is gone.
+pub fn close_steam_overlay(pid: u32) -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    let running = crate::tools::command("tasklist")
+        .args(["/NH", "/FO", "CSV"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("gameoverlayui"));
+    if !running {
+        return true;
+    }
+    crate::tools::command("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(overlay_script(pid))
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+}
+
 /// A console connection to CS2, and whether the app opened that CS2.
 pub struct Session {
     pub con: Netcon,
@@ -317,6 +391,13 @@ mod tests {
             Some(12345)
         );
         assert_eq!(cs2_pid("INFO: No tasks are running.\r\n"), None);
+    }
+
+    #[test]
+    fn only_the_overlay_of_this_cs2_is_closed() {
+        let s = overlay_script(123);
+        assert!(s.contains("-match '-pid 123\\b'"), "{s}");
+        assert!(s.contains("Name LIKE 'gameoverlayui%'"), "{s}");
     }
 
     #[test]
