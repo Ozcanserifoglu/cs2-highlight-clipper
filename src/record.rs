@@ -492,6 +492,7 @@ fn film(
                 },
                 tick_rate: plan.tick_rate,
                 povs,
+                beats: clip.beats.clone(),
             });
         }
         result?;
@@ -963,6 +964,9 @@ pub fn record_and_finish(
     if let Err(e) = &result {
         log(&format!("{e:#}"));
     }
+    if let Some(line) = rec.done() {
+        notes.write(&line);
+    }
     cs2.close(log);
     let mut failed = result.err();
     if let Some(e) = failed.take_if(|e| clips.is_empty() || e.to_string() == CANCELLED) {
@@ -1349,6 +1353,7 @@ mod tests {
                     pov(PovRole::Killer, "ann", 400),
                     pov(PovRole::Victim, "ben", 460),
                 ],
+                beats: vec![],
                 ffmpeg_side_by_side: None,
                 ffmpeg_sequence: String::new(),
             }],
@@ -1590,6 +1595,7 @@ mod tests {
                         "demo_pause".into(),
                     ],
                 }],
+                beats: vec![],
                 ffmpeg_side_by_side: None,
                 ffmpeg_sequence: String::new(),
             }],
@@ -1859,6 +1865,7 @@ mod tests {
                     pov(PovRole::Killer, "ann", 400),
                     pov(PovRole::Victim, "ben", 432),
                 ],
+                beats: vec![],
                 ffmpeg_side_by_side: None,
                 ffmpeg_sequence: String::new(),
             }],

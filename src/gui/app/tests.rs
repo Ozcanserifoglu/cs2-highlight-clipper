@@ -383,6 +383,7 @@ fn clips_page_lists_and_deletes_clips() {
                 goto_tick: 800,
                 has_audio: false,
             }],
+            beats: vec![],
         }],
         montage: false,
     }
@@ -568,4 +569,28 @@ fn overlay_page_keeps_what_is_picked() {
     let o = &h.state().overlay.overlay;
     assert_eq!(o.watermark.picture, Picture::Off);
     assert_eq!(o.look, CaptionLook::Punch);
+    assert!(o.outro);
+    h.get_by_label("End with the CS Clipper logo").click();
+    h.run_steps(3);
+    assert!(!Account::load(home.path()).unwrap().overlay.unwrap().outro);
+}
+
+#[test]
+fn whole_clips_can_be_chosen() {
+    use cs2_clipper::fetch::account::Account;
+    let home = tempfile::tempdir().unwrap();
+    let mut app = matches_app(home.path());
+    app.view = View::Matches;
+    let mut h = harness(app);
+    h.run_steps(3);
+    let used = |h: &Harness<ClipperApp>| {
+        let s = h.state().settings.clone();
+        h.state().matches.account.recording_settings(&s).finish.cut
+    };
+    assert!(used(&h));
+    h.get_by_label("Cut the quiet time between kills")
+        .click_accesskit();
+    h.run_steps(3);
+    assert!(!used(&h));
+    assert_eq!(Account::load(home.path()).unwrap().cut, Some(false));
 }

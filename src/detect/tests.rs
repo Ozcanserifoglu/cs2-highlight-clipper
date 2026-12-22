@@ -481,6 +481,26 @@ fn won_clutch_takes_in_the_kills() {
 }
 
 #[test]
+fn a_kill_on_its_own_gets_a_victim_view_too() {
+    let slots = |gap: u32| -> Vec<Slot> {
+        let mut f = one_v_two();
+        let k1 = clean_peek(&mut f, 0.0, 8);
+        f.tl.kills.last_mut().unwrap().victim = 2;
+        f.hold_last(0, 3000);
+        f.shot(0, k1 + gap, "ak47");
+        f.kill(0, 3, k1 + gap, "ak47", false);
+        f.tl.rounds[0].winner = Some(Team::T);
+        let m = find_moments(&f.tl, &Config::default(), None);
+        let c = m.iter().find(|m| m.clutch.is_some()).unwrap();
+        assert!(!c.kills[1].good_shot);
+        c.povs.iter().map(|p| p.slot).collect()
+    };
+    // Ten seconds after the good shot, and three.
+    assert_eq!(slots(640), [0, 2, 3]);
+    assert_eq!(slots(192), [0, 2]);
+}
+
+#[test]
 fn lost_clutch_needs_two_kills() {
     let mut f = one_v_two();
     f.shot(0, 900, "ak47");

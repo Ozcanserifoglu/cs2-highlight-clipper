@@ -1,5 +1,11 @@
 CS Clipper, <https://csclipper.com>.
 
+New in 0.13.0: clips leave out the quiet time between kills. A 46 second clutch with two kills comes out at 15 seconds. The videos keep 4 seconds before each kill and 2 seconds after it, the sound stays in step, and side by side and vertical videos show each victim next to their own kill, where before the first victim stood frozen for the rest of the clip. To get the whole recording instead, turn off **Cut the quiet time between kills** in the Recording box on My matches. **Redo the videos** on My clips changes a clip you already have, either way.
+
+Also in 0.13.0: an outro. Two panels close over the end of the clip, the sound fades out and the CS Clipper logo comes in. It takes about two seconds and a montage gets it once. You can switch it off on the Overlay page.
+
+Also in 0.13.0: the "Access Steam features from the overlay while playing" box should no longer show in clips. The app caused it. It closed the Steam overlay before each view, and Steam started it again with that greeting a few seconds into the recording. The app now watches for that and closes it again before it can draw anything.
+
 New in 0.12.2: a clip ends when its moment does, and the recording goes on to your opponents' views. In some Valve demos the end of a round is missing. A clutch in such a round got the kills of later rounds too, and its clip ran on to the end of the match from your view only. The app now reads the end of the round from the game's own state in the demo, and no clip is longer than 2 minutes. Matches you already have are read again by themselves the first time you open this version, so scores and titles can change.
 
 Also in 0.12.2: if CS2 closes while it records, the part up to there still becomes a video, with the sound recorded so far. When the sound is missing or stops early, the app now says so and why.

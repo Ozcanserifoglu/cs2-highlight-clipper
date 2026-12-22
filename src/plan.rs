@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::detect::{HighlightKind, Moment, PovRole};
+use crate::detect::{HighlightKind, Moment, PovRole, clutch::Clutch};
 use crate::model::Timeline;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,6 +58,31 @@ pub struct PovRecording {
     pub console: Vec<String>,
 }
 
+/// Something worth seeing in a clip. The time between two of these can go.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Beat {
+    pub tick: u32,
+    /// Who dies here. None: the clutch is decided another way.
+    pub victim: Option<String>,
+}
+
+/// The beats of a moment from its kills, in order, and its clutch. The end of
+/// a clutch counts when the player did not simply kill everyone: a defuse,
+/// the time running out, or their own death.
+pub(crate) fn beats(kills: Vec<Beat>, clutch: Option<&Clutch>, end_tick: u32) -> Vec<Beat> {
+    let mut beats = kills;
+    if let Some(c) = clutch
+        && !(c.won && c.kills >= c.opponents)
+    {
+        beats.push(Beat {
+            tick: c.end_tick.min(end_tick),
+            victim: None,
+        });
+    }
+    beats.sort_by_key(|b| b.tick);
+    beats
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClipPlan {
     pub id: String,
@@ -73,6 +98,8 @@ pub struct ClipPlan {
     pub title: String,
     pub summary: String,
     pub povs: Vec<PovRecording>,
+    #[serde(default)]
+    pub beats: Vec<Beat>,
     /// Killer and first victim side by side (only when a victim POV is planned).
     pub ffmpeg_side_by_side: Option<String>,
     /// Killer POV, then each victim POV, one after another.
@@ -133,13 +160,17 @@ fn stop_before_the_end(tl: &Timeline, m: &Moment, end: u32) -> u32 {
     end.min(safe.max(needed))
 }
 
+/// A clip's id without its rank, which says which moment of the demo it is.
+pub(crate) fn moment_id(round: Option<u32>, attacker: &str, tick: u32) -> String {
+    format!("_r{}_{}_{tick}", round.unwrap_or(0), safe_name(attacker))
+}
+
 fn clip_plan(tl: &Timeline, m: &Moment, t: &RecordTemplates) -> ClipPlan {
+    let first = m.kills.first().map_or(m.start_tick, |k| k.tick);
     let id = format!(
-        "{:02}_r{}_{}_{}",
+        "{:02}{}",
         m.rank,
-        m.round.unwrap_or(0),
-        safe_name(&m.attacker_name),
-        m.kills.first().map(|k| k.tick).unwrap_or(m.start_tick)
+        moment_id(m.round, &m.attacker_name, first)
     );
     let settle = tl.ticks(t.settle_s);
     let povs: Vec<PovRecording> = m
@@ -208,7 +239,13 @@ fn clip_plan(tl: &Timeline, m: &Moment, t: &RecordTemplates) -> ClipPlan {
         weapons.join("/")
     );
 
+    let kills = m.kills.iter().map(|k| Beat {
+        tick: k.tick,
+        victim: tl.player(k.victim).map(|p| p.name.clone()),
+    });
+
     ClipPlan {
+        beats: beats(kills.collect(), m.clutch.as_ref(), m.end_tick),
         id,
         rank: m.rank,
         score: m.score,

@@ -101,7 +101,7 @@ impl Track {
 }
 
 /// RGBA with the alpha taken out of the colours, as ffmpeg expects it.
-fn straight(c: &Canvas, out: &mut Vec<u8>) {
+pub(super) fn straight(c: &Canvas, out: &mut Vec<u8>) {
     out.clear();
     out.extend_from_slice(c.pix.data());
     for p in out.as_chunks_mut::<4>().0 {

@@ -893,6 +893,19 @@ impl MatchesView {
                 "Kill feed only hides the HUD and the X-ray outlines but keeps the crosshair \
                  and kill feed. Nothing hides those too.",
             );
+        let mut cut = self.account.cut.unwrap_or(settings.finish.cut);
+        if ui
+            .checkbox(&mut cut, "Cut the quiet time between kills")
+            .on_hover_text(
+                "Your videos keep a few seconds around each kill and leave out the rest. \
+                 Turn it off to get the whole recording. The recording itself always stays \
+                 whole: press Redo the videos on My clips to make older videos the other way.",
+            )
+            .changed()
+        {
+            self.account.cut = Some(cut);
+            let _ = self.save_account();
+        }
         if ui
             .add_enabled(!self.rec_busy(), egui::Button::new("Check recording setup"))
             .on_hover_text("Gets ffmpeg if this PC has none. Does not need CS2 open")

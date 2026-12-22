@@ -5,13 +5,13 @@
 //! and from deaths: a `player_death` event when there is one, otherwise the
 //! last tick the player was seen alive (falls, the bomb, disconnects).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::model::{Round, Slot, Team, Timeline};
 
 /// One 1vX situation.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Clutch {
     pub player: Slot,
     pub team: Team,

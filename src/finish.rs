@@ -3,8 +3,14 @@
 //! cut for TikTok, Shorts and Reels. Each can carry a caption with the
 //! player, the moment and its score, and a watermark (see [`crate::overlay`]).
 //!
+//! The quiet time between kills is left out (see [`cut`]), and the logo
+//! closes each video. Both can be turned off, and the recorded views are
+//! never changed, so the videos can be made again either way.
+//!
 //! The commands are built as argument lists, not shell strings, and run with
 //! the output folder as the working folder, so file names never need quoting.
+
+mod cut;
 
 use std::path::{Path, PathBuf};
 
@@ -12,16 +18,24 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::detect::PovRole;
-use crate::overlay::{self, Assets, CaptionLook, Overlay, looks, scene::Area, stream::Track};
+use crate::overlay::{
+    self, Assets, CaptionLook, Overlay, looks,
+    outro::{self, Outro},
+    scene::Area,
+    stream::Track,
+};
+use crate::plan::Beat;
+use cut::{FPS, Piece, Take};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     /// 1920x1080, the killer's view then each victim's.
     Sequence,
-    /// 1920x1080, killer left and first victim right, in step.
+    /// 1920x1080, killer left and the victim right, in step. A kill whose
+    /// victim was not recorded has the killer's view on the whole picture.
     SideBySide,
-    /// 1080x1920 for phones. Killer on top and first victim below, or the
+    /// 1080x1920 for phones. Killer on top and the victim below, or the
     /// killer's view over a blurred copy of itself when there is no victim.
     Vertical,
 }
@@ -43,6 +57,8 @@ pub struct FinishSettings {
     pub formats: Vec<Format>,
     /// Write the player, the moment and the score on the video.
     pub caption: bool,
+    /// Leave out the quiet time between kills. Off: the whole recording.
+    pub cut: bool,
     /// Font file for the caption. Empty: the app's own fonts.
     pub font: String,
     /// x264 quality, lower is better and bigger. 18 looks like the source.
@@ -58,6 +74,7 @@ impl Default for FinishSettings {
         FinishSettings {
             formats: vec![Format::Sequence, Format::SideBySide, Format::Vertical],
             caption: true,
+            cut: true,
             font: String::new(),
             crf: 18,
             ffmpeg: "ffmpeg".into(),
@@ -89,6 +106,9 @@ pub struct RecordedClip {
     pub title: String,
     pub tick_rate: f32,
     pub povs: Vec<RecordedPov>,
+    /// What is worth seeing. Empty in recordings from before 0.13.
+    #[serde(default)]
+    pub beats: Vec<Beat>,
 }
 
 impl RecordedClip {
@@ -106,100 +126,181 @@ pub struct Job {
     pub overlay: Option<Track>,
 }
 
-const FIT_1080P: &str = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=60";
+const FIT_1080P: &str =
+    "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2";
+const FIT_HALF: &str =
+    "scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2";
+const CROP_HALF: &str = "crop=min(iw\\,ih*9/8):ih,scale=1080:960";
+const OVER_ITSELF: &str = "split[bg0][fg0];\
+    [bg0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=24:2[bg];\
+    [fg0]scale=1080:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2";
 
-/// Seconds the view at `i` starts after the killer's, from their ticks.
-fn offset_s(clip: &RecordedClip, i: usize) -> f32 {
-    let k = clip.povs[0].goto_tick as f32;
-    let v = clip.povs[i].goto_tick as f32;
-    ((v - k) / clip.tick_rate.max(1.0)).max(0.0)
+/// Samples of sound to a frame of picture, at 48 kHz.
+const SAMPLES: u32 = 48_000 / FPS;
+/// Seconds the sound takes to come up or go down where the picture jumps, so
+/// that it does not click.
+const SOUND_EDGE_S: f32 = 0.02;
+
+/// The game's box a little inside its black bars, which are only known to a
+/// few pixels.
+fn without_bars(game: Area) -> Area {
+    let edge = |bar: f32| if bar > 0.0 { 0.004 } else { 0.0 };
+    game.grow(-edge(game.l), -edge(game.t))
 }
 
-/// Freeze the first frame for `start` seconds and the last frame for as long
-/// as the other view needs.
-fn line_up(start: f32) -> String {
-    format!("tpad=start_mode=clone:start_duration={start:.3}:stop_mode=clone:stop_duration=600")
+/// Input arguments that read `file` from frame `from` on, `frames` long.
+/// ffmpeg seeks to the frame at or after the time, so that is a little early.
+fn read(file: &str, from: u32, frames: u32) -> Vec<String> {
+    let mut a: Vec<String> = Vec::new();
+    if from > 0 {
+        let at = from as f32 / FPS as f32 - 0.004;
+        a.extend(["-ss".into(), format!("{at:.3}")]);
+    }
+    let long = frames as f32 / FPS as f32 + 0.5;
+    a.extend(["-t".into(), format!("{long:.3}")]);
+    a.extend(["-i".into(), file.into()]);
+    a
 }
 
-/// The ffmpeg runs that make `fmt` for this clip, or None when the clip has
-/// too few views for it (side by side needs a victim).
-pub fn job(
+/// The filter that gives `piece` its place on the frame. `n` is its first
+/// input; a second one follows when there is a view beside it. `game` is the
+/// box the game fills in the view, as shares of it.
+fn piece_filter(p: &Piece, fmt: Format, n: usize, game: Area, out: &str) -> String {
+    let frames = p.frames;
+    // Exactly as long as planned, whatever the file holds.
+    let main = format!("[{n}:v]fps={FPS},tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}");
+    let done = format!("setsar=1,format=yuv420p[{out}]");
+    let Some((_, starts)) = p.beside else {
+        return match fmt {
+            Format::Vertical => {
+                let game = without_bars(game);
+                let bars = format!(
+                    "crop=iw*{:.4}:ih*{:.4}:iw*{:.4}:ih*{:.4}",
+                    game.w(),
+                    game.h(),
+                    game.l,
+                    game.t
+                );
+                format!("{main},{bars},{OVER_ITSELF},{done}")
+            }
+            _ => format!("{main},{FIT_1080P},{done}"),
+        };
+    };
+    let late = (-starts).max(0);
+    let beside = format!(
+        "[{}:v]fps={FPS},tpad=start_mode=clone:start={late}:stop_mode=clone:stop=-1,\
+         trim=end_frame={frames}",
+        n + 1
+    );
+    let (fit, stack) = match fmt {
+        Format::Vertical => (CROP_HALF, "vstack=inputs=2"),
+        _ => (FIT_HALF, "hstack=inputs=2,pad=1920:1080:0:270"),
+    };
+    // Two pictures only stack when their pixels have the same shape.
+    format!(
+        "{main},{fit},setsar=1[{out}a];{beside},{fit},setsar=1[{out}b];\
+         [{out}a][{out}b]{stack},{done}"
+    )
+}
+
+/// The ffmpeg run that makes `fmt` of this clip out of `take`.
+fn job(
     clip: &RecordedClip,
     fmt: Format,
+    take: &Take,
+    views: &[Source],
     s: &FinishSettings,
     overlay: Option<Track>,
-) -> Option<Job> {
-    if clip.povs.is_empty() || (fmt == Format::SideBySide && clip.povs.len() < 2) {
-        return None;
-    }
+    outro: Option<&Outro>,
+) -> Job {
     let output = clip.output(fmt);
+    let file = |view: usize| clip.povs[view].file.as_str();
     let mut args: Vec<String> = Vec::new();
-    let inputs: Vec<&RecordedPov> = match fmt {
-        Format::Sequence => clip.povs.iter().collect(),
-        _ => clip.povs.iter().take(2).collect(),
-    };
-    for p in &inputs {
-        args.extend(["-i".into(), p.file.clone()]);
-    }
-    let (filter, audio) = match fmt {
-        Format::Sequence => {
-            let all_audio = inputs.iter().all(|p| p.has_audio);
-            let mut f = String::new();
-            for i in 0..inputs.len() {
-                f.push_str(&format!("[{i}:v]{FIT_1080P}[v{i}];"));
-                if all_audio {
-                    f.push_str(&format!("[{i}:a]aresample=48000[a{i}];"));
-                }
-            }
-            for i in 0..inputs.len() {
-                f.push_str(&format!("[v{i}]"));
-                if all_audio {
-                    f.push_str(&format!("[a{i}]"));
-                }
-            }
-            f.push_str(&format!(
-                "concat=n={}:v=1:a={}[cat]",
-                inputs.len(),
-                u8::from(all_audio)
-            ));
-            if all_audio {
-                f = f.replacen("[cat]", "[cat][aout]", 1);
-            }
-            f.push_str(";[cat]null[v]");
-            (f, all_audio.then(|| "[aout]".to_string()))
-        }
-        Format::SideBySide => {
-            let f = format!(
-                "[0:v]scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=60[a];\
-                 [1:v]scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=60,{}[b];\
-                 [a][b]hstack=inputs=2:shortest=1,pad=1920:1080:0:270[v]",
-                line_up(offset_s(clip, 1))
-            );
-            (f, inputs[0].has_audio.then(|| "0:a".to_string()))
-        }
-        Format::Vertical => {
-            let half = "crop=min(iw\\,ih*9/8):ih,scale=1080:960,setsar=1,fps=60";
-            let f = if inputs.len() >= 2 {
-                format!(
-                    "[0:v]{half}[a];[1:v]{half},{}[b];[a][b]vstack=inputs=2:shortest=1[v]",
-                    line_up(offset_s(clip, 1))
-                )
-            } else {
-                "[0:v]split[bg0][fg0];\
-                 [bg0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=24:2[bg];\
-                 [fg0]scale=1080:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=60[v]"
-                    .to_string()
-            };
-            (f, inputs[0].has_audio.then(|| "0:a".to_string()))
-        }
-    };
-    // The overlay is the last input, so the views keep their numbers.
-    let mut filter = filter;
-    if let Some(t) = &overlay {
-        filter = filter.replace("[v]", "[game]");
+    let mut filter = String::new();
+    let mut inputs = 0;
+    for (i, p) in take.pieces.iter().enumerate() {
+        args.extend(read(file(p.view), p.from, p.frames));
+        filter.push_str(&piece_filter(
+            p,
+            fmt,
+            inputs,
+            views[p.view].game,
+            &format!("p{i}"),
+        ));
         filter.push(';');
-        filter.push_str(&t.filter("game", inputs.len(), "v"));
+        inputs += 1;
+        if let Some((view, starts)) = p.beside {
+            args.extend(read(file(view), starts.max(0) as u32, p.frames));
+            inputs += 1;
+        }
+    }
+    for i in 0..take.pieces.len() {
+        filter.push_str(&format!("[p{i}]"));
+    }
+    filter.push_str(&format!("concat=n={}:v=1:a=0[game]", take.pieces.len()));
+
+    // The sound has cuts of its own: the picture also changes where the view
+    // beside it does, and the sound runs on there.
+    let heard = take.sound.iter().all(|p| clip.povs[p.view].has_audio);
+    let ends = take.frames();
+    if heard {
+        for (i, p) in take.sound.iter().enumerate() {
+            args.extend(read(file(p.view), p.from, p.frames));
+            let mut edges = String::new();
+            if i > 0 {
+                edges.push_str(&format!(",afade=t=in:d={SOUND_EDGE_S}"));
+            }
+            if i + 1 < take.sound.len() {
+                let at = p.frames as f32 / FPS as f32 - SOUND_EDGE_S;
+                edges.push_str(&format!(",afade=t=out:st={at:.3}:d={SOUND_EDGE_S}"));
+            }
+            filter.push_str(&format!(
+                ";[{inputs}:a]aresample=48000,aformat=channel_layouts=stereo,apad,\
+                 atrim=end_sample={}{edges}[s{i}]",
+                p.frames * SAMPLES
+            ));
+            inputs += 1;
+        }
+        filter.push(';');
+        for i in 0..take.sound.len() {
+            filter.push_str(&format!("[s{i}]"));
+        }
+        filter.push_str(&format!("concat=n={}:v=0:a=1", take.sound.len()));
+        if outro.is_some() {
+            filter.push_str(&format!(
+                ",afade=t=out:st={:.3}:d={},apad,atrim=end_sample={}",
+                (ends as f32 / FPS as f32 - outro::COVER_S).max(0.0),
+                outro::COVER_S,
+                (ends + outro::after()) * SAMPLES
+            ));
+        }
+        filter.push_str("[aout]");
+    }
+
+    let mut last = "game";
+    if let Some(o) = outro {
+        args.extend(["-i".into(), o.file(fmt).to_string_lossy().into_owned()]);
+        inputs += 1;
+    }
+    // The overlay is the last input, since it comes in through the pipe.
+    if let Some(t) = &overlay {
+        filter.push(';');
+        filter.push_str(&t.filter(last, inputs, "drawn"));
         args.extend(t.input());
+        last = "drawn";
+    }
+    if outro.is_some() {
+        let n = inputs - 1;
+        filter.push_str(&format!(
+            ";[{last}]tpad=stop_mode=clone:stop={}[long];\
+             [{n}:v]setpts=PTS-STARTPTS+{:.4}/TB[outro];\
+             [long][outro]overlay=eof_action=repeat,trim=end_frame={}[v]",
+            outro::after(),
+            ends as f32 / FPS as f32 - outro::COVER_S,
+            ends + outro::after()
+        ));
+    } else {
+        filter.push_str(&format!(";[{last}]null[v]"));
     }
     args.extend([
         "-filter_complex".into(),
@@ -207,16 +308,10 @@ pub fn job(
         "-map".into(),
         "[v]".into(),
     ]);
-    match audio {
-        Some(a) => args.extend([
-            "-map".into(),
-            a,
-            "-c:a".into(),
-            "aac".into(),
-            "-b:a".into(),
-            "160k".into(),
-        ]),
-        None => args.push("-an".into()),
+    if heard {
+        args.extend(["-map", "[aout]", "-c:a", "aac", "-b:a", "160k"].map(String::from));
+    } else {
+        args.push("-an".into());
     }
     args.extend(
         [
@@ -234,20 +329,24 @@ pub fn job(
         .map(String::from),
     );
     args.push(output.clone());
-    Some(Job {
+    Job {
         output,
         args,
         overlay,
-    })
+    }
+}
+
+/// A finished video that goes into a montage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Joined {
+    pub file: String,
+    pub has_audio: bool,
+    /// Stop after this many seconds: before the video's own outro.
+    pub stop: Option<f32>,
 }
 
 /// Join finished videos of the same format into one, in the given order.
-pub fn montage_job(
-    files: &[(String, bool)],
-    fmt: Format,
-    output: &str,
-    s: &FinishSettings,
-) -> Option<Job> {
+pub fn montage_job(files: &[Joined], fmt: Format, output: &str, s: &FinishSettings) -> Option<Job> {
     if files.is_empty() {
         return None;
     }
@@ -255,11 +354,14 @@ pub fn montage_job(
         Format::Vertical => (1080, 1920),
         _ => (1920, 1080),
     };
-    let all_audio = files.iter().all(|f| f.1);
+    let all_audio = files.iter().all(|f| f.has_audio);
     let mut args: Vec<String> = Vec::new();
     let mut f = String::new();
-    for (i, (file, _)) in files.iter().enumerate() {
-        args.extend(["-i".into(), file.clone()]);
+    for (i, part) in files.iter().enumerate() {
+        if let Some(stop) = part.stop {
+            args.extend(["-t".into(), format!("{stop:.3}")]);
+        }
+        args.extend(["-i".into(), part.file.clone()]);
         f.push_str(&format!(
             "[{i}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=60[v{i}];"
         ));
@@ -423,8 +525,8 @@ fn landed(v: &Source, (kx, ky): (f32, f32), (x, y): (f32, f32), cell: Area) -> A
 }
 
 /// The finished video as the overlay sees it: what [`job`]'s filters do to
-/// each view.
-fn stage(clip: &RecordedClip, fmt: Format, views: &[Source]) -> looks::Stage {
+/// each view of `take`.
+fn stage(clip: &RecordedClip, fmt: Format, take: &Take, views: &[Source]) -> looks::Stage {
     let (w, h) = match fmt {
         Format::Vertical => (1080.0, 1920.0),
         _ => (1920.0, 1080.0),
@@ -437,41 +539,67 @@ fn stage(clip: &RecordedClip, fmt: Format, views: &[Source]) -> looks::Stage {
         );
         landed(v, (k, k), at, cell)
     };
-    let first = views.first().map_or(0.0, |v| v.seconds);
-    let mut from = 0.0;
-    let mut shown = Vec::new();
-    for (i, (v, p)) in views.iter().zip(&clip.povs).enumerate() {
-        let x = i as f32;
-        let (picture, to) = match fmt {
-            Format::Sequence => (fit(v, Area::new(0.0, 0.0, w, h)), from + v.seconds),
-            Format::SideBySide => (fit(v, Area::new(960.0 * x, 270.0, 960.0, 540.0)), first),
-            Format::Vertical if views.len() < 2 => (fit(v, Area::new(0.0, 0.0, w, h)), first),
-            Format::Vertical => {
-                let cell = Area::new(0.0, 960.0 * x, 1080.0, 960.0);
-                let crop = v.w.min(v.h * 9.0 / 8.0);
-                let k = (1080.0 / crop, 960.0 / v.h);
-                (
-                    landed(v, k, (-(v.w - crop) / 2.0 * k.0, cell.t), cell),
-                    first,
-                )
-            }
-        };
-        shown.push(looks::Shown {
-            name: p.name.clone(),
-            picture,
-            from,
-            to,
-        });
-        if fmt == Format::Sequence {
-            from = to;
+    let whole = Area::new(0.0, 0.0, w, h);
+    let half = |v: &Source, x: f32| match fmt {
+        Format::Vertical => {
+            let cell = Area::new(0.0, 960.0 * x, 1080.0, 960.0);
+            let crop = v.w.min(v.h * 9.0 / 8.0);
+            let k = (1080.0 / crop, 960.0 / v.h);
+            landed(v, k, (-(v.w - crop) / 2.0 * k.0, cell.t), cell)
         }
+        _ => fit(v, Area::new(960.0 * x, 270.0, 960.0, 540.0)),
+    };
+    let seconds = |frames: u32| frames as f32 / FPS as f32;
+    let shown = |view: usize, picture: Area, from: u32, to: u32| looks::Shown {
+        name: clip.povs[view].name.clone(),
+        picture,
+        from: seconds(from),
+        to: seconds(to),
+    };
+    let total = take.frames();
+    let mut out: Vec<looks::Shown> = Vec::new();
+    // The view the last box is about, to carry it on over a cut.
+    let mut open = None;
+    let mut at = 0;
+    if fmt != Format::Sequence
+        && let Some(first) = take.pieces.first()
+    {
+        let v = &views[first.view];
+        let picture = match first.beside {
+            Some(_) => half(v, 0.0),
+            None if fmt == Format::Vertical => {
+                // Cut to the game, as wide as the video.
+                let game = without_bars(v.game);
+                let tall = game.h() * v.h * w / (game.w() * v.w);
+                Area::new(0.0, (h - tall) / 2.0, w, tall)
+            }
+            None => fit(v, whole),
+        };
+        out.push(shown(first.view, picture, 0, total));
+    }
+    for p in &take.pieces {
+        let end = at + p.frames;
+        let now = match fmt {
+            Format::Sequence => Some(p.view),
+            _ => p.beside.map(|b| b.0),
+        };
+        match (now, out.last_mut()) {
+            (Some(v), Some(l)) if open == Some(v) => l.to = seconds(end),
+            (Some(v), _) if fmt == Format::Sequence => {
+                out.push(shown(v, fit(&views[v], whole), at, end))
+            }
+            (Some(v), _) => out.push(shown(v, half(&views[v], 1.0), at, end)),
+            (None, _) => {}
+        }
+        open = now;
+        at = end;
     }
     looks::Stage {
         format: fmt,
         w,
         h,
-        seconds: if fmt == Format::Sequence { from } else { first },
-        views: shown,
+        seconds: seconds(total),
+        views: out,
     }
 }
 
@@ -490,17 +618,16 @@ pub fn finish_clip(
     dir: &Path,
     s: &FinishSettings,
     assets: &Assets,
+    outro: Option<&Outro>,
 ) -> Result<Vec<PathBuf>> {
     let o = wanted(s);
     let drawn = o.look != CaptionLook::Off || o.watermark.is_on();
-    let sources: Vec<Source> = if drawn {
-        clip.povs
-            .iter()
-            .map(|p| source(&dir.join(&p.file), s))
-            .collect::<Result<_>>()?
-    } else {
-        Vec::new()
-    };
+    let sources: Vec<Source> = clip
+        .povs
+        .iter()
+        .map(|p| source(&dir.join(&p.file), s))
+        .collect::<Result<_>>()?;
+    let lengths: Vec<f32> = sources.iter().map(|v| v.seconds).collect();
     let words = looks::Words {
         player: clip.attacker.clone(),
         title: clip.title.clone(),
@@ -508,21 +635,22 @@ pub fn finish_clip(
     };
     let mut made = Vec::new();
     for &fmt in &s.formats {
+        let Some(take) = cut::take(clip, fmt, &lengths, s.cut) else {
+            continue;
+        };
         let track = drawn
             .then(|| {
-                let n = if fmt == Format::Sequence {
-                    usize::MAX
-                } else {
-                    2
-                };
-                let st = stage(clip, fmt, &sources[..sources.len().min(n)]);
+                let st = stage(clip, fmt, &take, &sources);
                 let seconds = st.seconds;
-                Track::new(looks::build(&st, &words, &o, assets), 60.0, 0.0, seconds)
+                let scene = looks::build(&st, &words, &o, assets);
+                Track::new(scene, FPS as f32, 0.0, seconds)
             })
             .flatten();
-        if let Some(j) = job(clip, fmt, s, track) {
-            made.push(run_job(&j, dir, s)?);
-        }
+        made.push(run_job(
+            &job(clip, fmt, &take, &sources, s, track, outro),
+            dir,
+            s,
+        )?);
     }
     Ok(made)
 }
@@ -540,12 +668,16 @@ pub fn still(
 ) -> Result<(Vec<u8>, looks::Stage)> {
     let mut one = clip.clone();
     one.povs.truncate(2);
+    // Only the picture is wanted.
+    one.povs.iter_mut().for_each(|p| p.has_audio = false);
     let sources: Vec<Source> = one
         .povs
         .iter()
         .map(|p| source(&dir.join(&p.file), s))
         .collect::<Result<_>>()?;
-    let j = job(&one, fmt, s, None).context("this clip has only one view")?;
+    let lengths: Vec<f32> = sources.iter().map(|v| v.seconds).collect();
+    let take = cut::take(&one, fmt, &lengths, false).context("this clip has only one view")?;
+    let j = job(&one, fmt, &take, &sources, s, None, None);
     let filter = j
         .args
         .iter()
@@ -568,7 +700,7 @@ pub fn still(
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    Ok((out.stdout, stage(&one, fmt, &sources)))
+    Ok((out.stdout, stage(&one, fmt, &take, &sources)))
 }
 
 /// What `cs2clip record` wrote to `recorded.json` in the output folder.
@@ -607,6 +739,13 @@ pub fn finish_all(
     let mut rec = Recorded::load(dir)?;
     let mut made = Vec::new();
     let assets = Assets::load(Path::new(&s.ffmpeg), &s.font, &wanted(s), log);
+    let outro = match s.overlay.outro {
+        true => Outro::make(Path::new(&s.ffmpeg), &s.formats)
+            .inspect_err(|e| log(&format!("leaving the outro out: {e:#}")))
+            .ok(),
+        false => None,
+    };
+    let mut learned = false;
     for clip in &mut rec.clips {
         let missing: Vec<&str> = clip
             .povs
@@ -625,8 +764,16 @@ pub fn finish_all(
         for p in &mut clip.povs {
             p.has_audio = has_audio(s, &dir.join(&p.file));
         }
+        if clip.beats.is_empty() {
+            clip.beats = cut::recall(dir, clip);
+            learned |= !clip.beats.is_empty();
+        }
         log(&format!("finishing {}", clip.id));
-        made.extend(finish_clip(clip, dir, s, &assets)?);
+        made.extend(finish_clip(clip, dir, s, &assets, outro.as_ref())?);
+    }
+    if learned {
+        // The demo may be gone the next time.
+        rec.save(dir)?;
     }
     if rec.montage {
         let mut order: Vec<&RecordedClip> = rec.clips.iter().collect();
@@ -635,17 +782,27 @@ pub fn finish_all(
             if !s.formats.contains(&fmt) {
                 continue;
             }
-            let files: Vec<(String, bool)> = order
+            let mut files: Vec<Joined> = order
                 .iter()
                 .map(|c| c.output(fmt))
                 .filter(|f| dir.join(f).exists())
-                .map(|f| {
-                    let audio = has_audio(s, &dir.join(&f));
-                    (f, audio)
+                .map(|file| Joined {
+                    has_audio: has_audio(s, &dir.join(&file)),
+                    file,
+                    stop: None,
                 })
                 .collect();
             if files.len() < 2 {
                 continue;
+            }
+            // One outro, at the end of them all.
+            let before_last = files.len() - 1;
+            for f in &mut files[..before_last] {
+                let path = dir.join(&f.file);
+                if outro.is_some() && made.contains(&path) {
+                    let info = crate::player::probe(Path::new(&s.ffprobe), &path)?;
+                    f.stop = Some((info.seconds - outro::SECONDS).max(0.1));
+                }
             }
             let name = format!("montage{}.mp4", fmt.suffix());
             log(&format!("joining {} clips into {name}", files.len()));
@@ -685,35 +842,51 @@ mod tests {
             title: "1v2 clutch · peek".into(),
             tick_rate: 64.0,
             povs,
+            beats: vec![],
         }
+    }
+
+    fn whole(c: &RecordedClip, fmt: Format, views: &[Source]) -> Option<Take> {
+        let lengths: Vec<f32> = views.iter().map(|v| v.seconds).collect();
+        cut::take(c, fmt, &lengths, false)
+    }
+
+    fn plain_job(c: &RecordedClip, fmt: Format) -> Option<Job> {
+        let views = sources(c.povs.len());
+        let take = whole(c, fmt, &views)?;
+        let s = FinishSettings::default();
+        Some(job(c, fmt, &take, &views, &s, None, None))
+    }
+
+    fn plain_stage(c: &RecordedClip, fmt: Format) -> looks::Stage {
+        let views = sources(c.povs.len());
+        stage(c, fmt, &whole(c, fmt, &views).unwrap(), &views)
     }
 
     #[test]
     fn side_by_side_needs_a_victim() {
-        let s = FinishSettings::default();
-        assert!(job(&clip(1), Format::SideBySide, &s, None).is_none());
-        let j = job(&clip(2), Format::SideBySide, &s, None).unwrap();
+        assert!(plain_job(&clip(1), Format::SideBySide).is_none());
+        let j = plain_job(&clip(2), Format::SideBySide).unwrap();
         assert_eq!(j.output, "01_r3_alice_1200_side_by_side.mp4");
         // The victim starts 128 ticks (2 s) after the killer.
         let f = &j.args[j.args.iter().position(|a| a == "-filter_complex").unwrap() + 1];
-        assert!(f.contains("start_duration=2.000"), "{f}");
-        assert!(j.args.contains(&"0:a".to_string()));
+        assert!(f.contains("start_mode=clone:start=120:"), "{f}");
+        assert!(j.args.contains(&"[aout]".to_string()));
     }
 
     #[test]
     fn sequence_drops_sound_when_one_view_has_none() {
-        let s = FinishSettings::default();
         let mut c = clip(2);
-        assert!(
-            job(&c, Format::Sequence, &s, None)
-                .unwrap()
-                .args
-                .contains(&"[aout]".to_string())
-        );
+        let sound = "[aout]".to_string();
+        let j = plain_job(&c, Format::Sequence).unwrap();
+        assert!(j.args.contains(&sound));
         c.povs[1].has_audio = false;
-        let j = job(&c, Format::Sequence, &s, None).unwrap();
+        let j = plain_job(&c, Format::Sequence).unwrap();
         assert!(j.args.contains(&"-an".to_string()));
         assert_eq!(j.output, "01_r3_alice_1200.mp4");
+        // Side by side only the killer is heard.
+        let j = plain_job(&c, Format::SideBySide).unwrap();
+        assert!(j.args.contains(&sound));
     }
 
     #[test]
@@ -753,15 +926,57 @@ mod tests {
     #[test]
     fn the_overlay_knows_where_each_view_lands() {
         let c = clip(2);
-        let st = stage(&c, Format::Sequence, &sources(2));
+        let st = plain_stage(&c, Format::Sequence);
         assert_eq!(st.seconds, 16.0);
         assert_eq!(st.views[0].picture, Area::new(240.0, 0.0, 1440.0, 1080.0));
         assert_eq!((st.views[1].from, st.views[1].to), (8.0, 16.0));
-        let st = stage(&c, Format::SideBySide, &sources(2));
+        let st = plain_stage(&c, Format::SideBySide);
         assert_eq!(st.seconds, 8.0);
         assert_eq!(st.views[1].picture, Area::new(1080.0, 270.0, 720.0, 540.0));
-        let st = stage(&c, Format::Vertical, &sources(2));
+        let st = plain_stage(&c, Format::Vertical);
         assert_eq!(st.views[1].picture, Area::new(0.0, 960.0, 1080.0, 960.0));
+        // Alone it is as wide as the video, without its black bars.
+        let st = plain_stage(&clip(1), Format::Vertical);
+        let p = st.views[0].picture;
+        assert_eq!(p.w(), 1080.0);
+        assert!(
+            (p.h() - 818.0).abs() < 2.0 && p.centre().1 == 960.0,
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn each_victim_is_named_beside_their_own_kill() {
+        let mut c = clip(2);
+        c.povs.push(RecordedPov {
+            name: "cem".into(),
+            goto_tick: 1000 + 20 * 64,
+            ..c.povs[1].clone()
+        });
+        let beat = |s: u32, victim: Option<&str>| Beat {
+            tick: 1000 + s * 64,
+            victim: victim.map(String::from),
+        };
+        c.beats = vec![beat(6, Some("bob")), beat(24, Some("cem")), beat(40, None)];
+        let views = [60.0, 5.6, 5.6].map(|seconds| Source {
+            seconds,
+            ..sources(1)[0]
+        });
+        let take = cut::take(&c, Format::SideBySide, &[60.0, 5.6, 5.6], true).unwrap();
+        let st = stage(&c, Format::SideBySide, &take, &views);
+        let names: Vec<&str> = st.views.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["alice", "bob", "cem"]);
+        assert_eq!(st.views[1].to, st.views[2].from);
+        // The last stretch has no victim to show.
+        assert!(st.views[2].to < st.seconds - 5.0, "{:?}", st.views);
+        let scene = looks::build(
+            &st,
+            &Default::default(),
+            &Overlay::default(),
+            &Assets::default(),
+        );
+        let label = &scene.items[2];
+        assert!(label.from > st.views[2].from && label.to <= st.views[2].to);
     }
 
     #[test]
@@ -769,17 +984,23 @@ mod tests {
         let s = FinishSettings::default();
         let c = clip(2);
         for fmt in [Format::Sequence, Format::SideBySide, Format::Vertical] {
-            let st = stage(&c, fmt, &sources(2));
+            let st = plain_stage(&c, fmt);
             let words = looks::Words {
                 player: "alice".into(),
                 title: c.title.clone(),
                 score: c.score,
             };
             let scene = looks::build(&st, &words, &s.overlay, &Assets::default());
-            let j = job(&c, fmt, &s, Track::new(scene, 60.0, 0.0, 8.0)).unwrap();
-            let all = j.args.join(" ");
-            assert!(all.contains("-i k.mp4 -i v.mp4 -f rawvideo"), "{all}");
-            assert!(all.contains("[game][2:v]overlay="), "{all}");
+            let track = Track::new(scene, 60.0, 0.0, 8.0);
+            let views = sources(2);
+            let take = whole(&c, fmt, &views).unwrap();
+            let all = job(&c, fmt, &take, &views, &s, track, None).args.join(" ");
+            // Two views, and the sound of what is heard.
+            let n = if fmt == Format::Sequence { 4 } else { 3 };
+            assert_eq!(all.matches("-i ").count(), n + 1, "{all}");
+            let last = all.rfind("-i ").unwrap();
+            assert!(all[last..].starts_with("-i pipe:0"), "{all}");
+            assert!(all.contains(&format!("[game][{n}:v]overlay=")), "{all}");
             assert_eq!(all.matches("[v] ").count(), 2, "{all}");
         }
         let off = FinishSettings {
@@ -836,32 +1057,50 @@ mod tests {
         String::from_utf8(o.stdout).unwrap()
     }
 
+    fn seconds(dir: &Path, file: &str) -> f32 {
+        crate::player::probe(Path::new("ffprobe"), &dir.join(file))
+            .unwrap()
+            .seconds
+    }
+
+    /// A folder with two recorded views, or None without ffmpeg.
+    fn recorded(killer: u32, victim: u32) -> Option<(tempfile::TempDir, RecordedClip)> {
+        if !ffmpeg_ok() {
+            eprintln!("ffmpeg not found, skipping");
+            return None;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        fake_recording(dir.path(), "k.mp4", killer, "red");
+        fake_recording(dir.path(), "v.mp4", victim, "blue");
+        Some((dir, clip(2)))
+    }
+
+    fn quick() -> FinishSettings {
+        let mut s = FinishSettings {
+            crf: 40,
+            ..Default::default()
+        };
+        s.overlay.outro = false;
+        s
+    }
+
     /// Runs the real ffmpeg when it is installed.
     #[test]
     fn makes_every_format_with_ffmpeg() {
-        if !ffmpeg_ok() {
-            eprintln!("ffmpeg not found, skipping");
+        let Some((dir, mut c)) = recorded(3, 2) else {
             return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        fake_recording(dir.path(), "k.mp4", 3, "red");
-        fake_recording(dir.path(), "v.mp4", 2, "blue");
-        let s = FinishSettings {
-            crf: 30,
-            ..Default::default()
         };
-        let mut c = clip(2);
+        let s = quick();
         for p in &mut c.povs {
             p.has_audio = has_audio(&s, &dir.path().join(&p.file));
             assert!(p.has_audio);
         }
-        let made = finish_clip(&c, dir.path(), &s, &Assets::default()).unwrap();
+        let made = finish_clip(&c, dir.path(), &s, &Assets::default(), None).unwrap();
         assert_eq!(made.len(), 3);
         // The overlay adds nothing to the length: 3 s and 2 s.
         for (f, want) in [("", 5.0), ("_side_by_side", 3.0), ("_vertical", 3.0)] {
-            let file = dir.path().join(format!("01_r3_alice_1200{f}.mp4"));
-            let info = crate::player::probe(Path::new("ffprobe"), &file).unwrap();
-            assert!((info.seconds - want).abs() < 0.04, "{f}: {info:?}");
+            let got = seconds(dir.path(), &format!("01_r3_alice_1200{f}.mp4"));
+            assert!((got - want).abs() < 0.04, "{f}: {got}");
         }
         let seq = probe(dir.path(), "01_r3_alice_1200.mp4");
         assert!(seq.contains("1920,1080") && seq.contains("audio"), "{seq}");
@@ -872,23 +1111,104 @@ mod tests {
             id: "solo".into(),
             ..clip(1)
         };
-        finish_clip(&one, dir.path(), &s, &Assets::default()).unwrap();
+        finish_clip(&one, dir.path(), &s, &Assets::default(), None).unwrap();
         assert!(probe(dir.path(), "solo_vertical.mp4").contains("1080,1920"));
+    }
 
-        // Through recorded.json, as `cs2clip finish` does, with a montage.
-        let rec = Recorded {
-            clips: vec![one, c],
-            montage: true,
+    /// The loudest sample in each 10 ms of a video's sound.
+    fn loudness(dir: &Path, file: &str) -> Vec<i16> {
+        let o = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i", file])
+            .args(["-f", "s16le", "-ac", "1", "-ar", "48000", "-"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        let samples: Vec<i16> = o
+            .stdout
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b).saturating_abs())
+            .collect();
+        let loudest = |c: &[i16]| c.iter().copied().max().unwrap_or(0);
+        samples.chunks(480).map(loudest).collect()
+    }
+
+    /// 20 s with kills at 6 s and 17 s become two stretches and the outro.
+    #[test]
+    fn cuts_the_quiet_time_and_adds_the_outro() {
+        let Some((dir, mut c)) = recorded(20, 5) else {
+            return;
         };
-        rec.save(dir.path()).unwrap();
+        c.beats = [6, 17]
+            .map(|s| Beat {
+                tick: 1000 + s * 64,
+                victim: (s == 6).then(|| "bob".to_string()),
+            })
+            .to_vec();
+        Recorded {
+            clips: vec![c],
+            montage: false,
+        }
+        .save(dir.path())
+        .unwrap();
+        let mut s = quick();
+        s.formats = vec![Format::SideBySide];
+        s.overlay.outro = true;
         let mut lines = Vec::new();
         let made = finish_all(dir.path(), &s, &mut |l| lines.push(l.to_string())).unwrap();
-        assert!(made.iter().any(|p| p.ends_with("montage.mp4")));
-        assert!(probe(dir.path(), "montage.mp4").contains("audio"));
-        assert!(probe(dir.path(), "montage_vertical.mp4").contains("1080,1920"));
+        assert_eq!(made.len(), 1, "{lines:?}");
+        let file = "01_r3_alice_1200_side_by_side.mp4";
+        // 0 to 8.6 and 13.6 to 20, less than two seconds of it saved at the
+        // ends, and the part of the outro after the game.
+        let after = outro::after() as f32 / FPS as f32;
+        let game = 8.6 + 6.4;
+        let got = seconds(dir.path(), file);
+        assert!((got - game - after).abs() < 0.04, "{got}");
+        let loud = loudness(dir.path(), file);
+        let at = |t: f32| loud[(t * 100.0) as usize];
+        assert!(at(4.0) > 2000 && at(12.0) > 2000);
+        // Down and up again where it jumps, and out under the outro.
+        let jump = loud[840..880].iter().min().unwrap();
+        assert!(*jump < at(4.0) / 2, "{jump}");
+        assert!(at(game - 0.1) < at(4.0) / 2 && at(game + 0.3) < 60);
+        // The other way round from the same views.
+        s.cut = false;
+        s.overlay.outro = false;
+        finish_all(dir.path(), &s, &mut |_| {}).unwrap();
+        assert!((seconds(dir.path(), file) - 20.0).abs() < 0.04);
+    }
+
+    /// Through recorded.json, as `cs2clip finish` does.
+    #[test]
+    fn a_montage_has_one_outro() {
+        let Some((dir, c)) = recorded(3, 2) else {
+            return;
+        };
+        let one = RecordedClip {
+            id: "solo".into(),
+            ..clip(1)
+        };
+        Recorded {
+            clips: vec![one, c],
+            montage: true,
+        }
+        .save(dir.path())
+        .unwrap();
+        let mut s = quick();
+        s.formats = vec![Format::Vertical];
+        s.overlay.outro = true;
+        let mut lines = Vec::new();
+        let made = finish_all(dir.path(), &s, &mut |l| lines.push(l.to_string())).unwrap();
+        assert!(made.iter().any(|p| p.ends_with("montage_vertical.mp4")));
+        let streams = probe(dir.path(), "montage_vertical.mp4");
+        assert!(streams.contains("1080,1920") && streams.contains("audio"));
         assert!(
             lines.iter().any(|l| l.contains("joining 2 clips")),
             "{lines:?}"
         );
+        let got = seconds(dir.path(), "montage_vertical.mp4");
+        let want = 3.0 - outro::COVER_S + 3.0 + outro::SECONDS - outro::COVER_S;
+        assert!((got - want).abs() < 0.1, "{got} {want}");
     }
 }
