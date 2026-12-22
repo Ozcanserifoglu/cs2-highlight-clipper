@@ -33,6 +33,11 @@ fn mirage_test_demo() {
     assert!((s.pos[0] - -728.695).abs() < 0.01 && (s.pos[1] - -1138.457).abs() < 0.01);
     assert!((s.pitch - 1.0897).abs() < 0.01 && (s.yaw - -67.446).abs() < 0.01);
 
+    // The last kill of the last round is close to the end of the demo.
+    let last_kill = tl.kills.iter().map(|k| k.tick).max().unwrap();
+    eprintln!("last kill {last_kill}, last tick {}", tl.last_tick);
+    assert!(tl.last_tick > last_kill && tl.last_tick < last_kill + 64 * 60);
+
     let moments = find_moments(&tl, &Config::default(), None);
     assert!(moments.len() >= 10, "found {}", moments.len());
     let best = &moments[0];

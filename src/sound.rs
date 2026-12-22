@@ -116,7 +116,7 @@ mod windows {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Sender, channel};
     use std::thread::JoinHandle;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use anyhow::{Result, anyhow, bail};
     use wasapi::{AudioClient, Direction, SampleType, StreamMode, WaveFormat};
@@ -126,7 +126,7 @@ mod windows {
 
     use super::{CHANNELS, RATE, Sound, Track, unix_now};
 
-    /// How long Windows gets to open the sound of a process.
+    /// How long Windows gets to open the sound of a process, or to close it.
     const OPEN_WAIT: Duration = Duration::from_secs(3);
 
     /// What one process and the processes it started play.
@@ -168,6 +168,15 @@ mod windows {
                 return Ok(Track::default());
             };
             done.store(true, Ordering::Relaxed);
+            // The thread looks every 50 ms. When Windows keeps it, go on
+            // without its sound instead of waiting for good.
+            let end = Instant::now() + OPEN_WAIT;
+            while !thread.is_finished() {
+                if Instant::now() >= end {
+                    bail!("Windows did not close the sound of CS2 in time");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
             finish(thread)
         }
     }

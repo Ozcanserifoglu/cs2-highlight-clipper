@@ -65,6 +65,7 @@ struct Collector {
     /// Team and alive flag per slot, refreshed every tick.
     live_players: BTreeMap<Slot, (Team, bool)>,
     total_rounds_played: i64,
+    last_tick: u32,
 }
 
 impl Collector {
@@ -87,6 +88,7 @@ impl Collector {
             kills: self.kills,
             shots: self.shots,
             rounds: self.rounds,
+            last_tick: self.last_tick,
         }
     }
 
@@ -107,6 +109,9 @@ impl Collector {
     #[on_tick_end]
     fn on_tick(&mut self, ctx: &Context) -> ObserverResult {
         let tick = ctx.tick();
+        // Counted here because the file header can name a later tick than
+        // the last one that is really in the demo.
+        self.last_tick = self.last_tick.max(tick);
         let ents = ctx.entities();
 
         if let Ok(rules) = ents.get_by_class_name("CCSGameRulesProxy") {

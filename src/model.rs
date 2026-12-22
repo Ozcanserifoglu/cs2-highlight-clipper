@@ -106,6 +106,9 @@ pub struct Timeline {
     pub kills: Vec<Kill>,
     pub shots: Vec<Shot>,
     pub rounds: Vec<Round>,
+    /// The last tick in the demo, 0 when it is not known.
+    #[serde(default)]
+    pub last_tick: u32,
 }
 
 impl Timeline {

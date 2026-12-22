@@ -205,10 +205,11 @@ pub fn close_steam_overlay(pid: u32) -> bool {
     if !running {
         return true;
     }
-    crate::tools::command("powershell")
+    let mut script = crate::tools::command("powershell");
+    script
         .args(["-NoProfile", "-NonInteractive", "-Command"])
-        .arg(overlay_script(pid))
-        .output()
+        .arg(overlay_script(pid));
+    crate::tools::output_within(script, Duration::from_secs(20))
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
 }
 
@@ -216,10 +217,14 @@ pub fn close_steam_overlay(pid: u32) -> bool {
 pub struct Session {
     pub con: Netcon,
     pub launched: bool,
+    /// The process id of the CS2 the app opened.
+    pub pid: Option<u32>,
 }
 
 impl Session {
-    /// Quit CS2 if the app opened it, and wait until it is gone.
+    /// Quit CS2 if the app opened it, and wait until it is gone. A CS2 that
+    /// hangs or shows an error window does not react to `quit`; that one is
+    /// ended from outside.
     pub fn close(mut self, log: &mut dyn FnMut(&str)) {
         if !self.launched {
             return;
@@ -227,14 +232,30 @@ impl Session {
         log("Closing CS2");
         let _ = self.con.send("quit");
         let start = Instant::now();
+        let mut ended = false;
         while is_running() {
             if start.elapsed() > CLOSE_WAIT {
+                // Never another CS2 than the one the app opened.
+                if !ended && self.pid.is_some() && process_id() == self.pid {
+                    log("CS2 did not close by itself; ending it");
+                    end_process(self.pid.unwrap_or_default());
+                    ended = true;
+                    sleep(Duration::from_secs(3));
+                    continue;
+                }
                 log("CS2 is still open in insecure mode. Close it before you play.");
                 return;
             }
             sleep(Duration::from_millis(500));
         }
     }
+}
+
+/// End the process `pid`, without asking it.
+fn end_process(pid: u32) {
+    let _ = crate::tools::command("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .output();
 }
 
 /// How long CS2 gets to close after `quit`.
@@ -276,6 +297,7 @@ pub fn connect_or_launch(addr: &str, wait: Duration, log: &mut dyn FnMut(&str)) 
         return Ok(Session {
             con,
             launched: false,
+            pid: None,
         });
     }
     let Some(steam) = steam_exe() else {
@@ -301,6 +323,7 @@ pub fn connect_or_launch(addr: &str, wait: Duration, log: &mut dyn FnMut(&str)) 
             return Ok(Session {
                 con,
                 launched: true,
+                pid: process_id(),
             });
         }
         if start.elapsed() > wait {
@@ -314,7 +337,7 @@ pub fn connect_or_launch(addr: &str, wait: Duration, log: &mut dyn FnMut(&str)) 
 }
 
 /// What CS2 prints when its main menu is up.
-const MENU_UP: &str = "Host activate: Idle";
+pub(crate) const MENU_UP: &str = "Host activate: Idle";
 
 /// The console port answers a second or so after CS2 starts, long before the
 /// main menu is there. A demo sent that early can be lost or crash CS2, so

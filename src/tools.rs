@@ -8,7 +8,9 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
@@ -35,6 +37,26 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
         c.creation_flags(CREATE_NO_WINDOW);
     }
     c
+}
+
+/// Run `command` and collect what it prints, for `limit` at most. After that
+/// it is ended. For programs that print a few lines only.
+pub fn output_within(mut command: Command, limit: Duration) -> Result<Output> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let end = Instant::now() + limit;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("it took longer than {} s", limit.as_secs());
+        }
+        sleep(Duration::from_millis(20));
+    }
+    Ok(child.wait_with_output()?)
 }
 
 fn exe(name: &str) -> String {
@@ -212,6 +234,20 @@ mod tests {
     use super::*;
     use crate::fetch::net::Body;
     use std::io::Cursor;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_program_that_hangs_is_ended() {
+        let mut echo = command("echo");
+        echo.arg("0");
+        let out = output_within(echo, Duration::from_secs(5)).unwrap();
+        assert_eq!(out.stdout, b"0\n");
+        let mut hang = command("sleep");
+        hang.arg("30");
+        let t = Instant::now();
+        assert!(output_within(hang, Duration::from_millis(200)).is_err());
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
 
     fn fake_zip() -> Vec<u8> {
         let mut buf = Cursor::new(Vec::new());
