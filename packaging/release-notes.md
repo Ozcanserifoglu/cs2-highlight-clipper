@@ -1,5 +1,7 @@
 CS Clipper, <https://csclipper.com>.
 
+New in 0.9.1: the app records only in a CS2 it opened itself, with VAC off. If CS2 is already open when you press **Record**, the app asks you to close it first. Before this version it could use an open CS2 that had a console port, without checking whether VAC was on. After the last clip it now waits for CS2 to close, and tells you if CS2 stays open.
+
 New in 0.9.0: write on your clips. In Watch and cut, **Add text** puts a title or caption on the video. Type it, pick a colour and a size, drag it where you want it and set when it shows. **Save with text** saves a new copy with the text burned in; the original stays as it is.
 
 New in 0.8.0: watch a clip and cut it without leaving the app. On My clips, **Watch and cut** opens the video with play, pause and a position bar. Mark the part to keep with **Start here** and **End here**, press **Save the cut**, and the kept part is saved as a new video next to the clip. The original is left alone.
