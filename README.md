@@ -89,7 +89,7 @@ The app sends the demo once CS2's main menu is up, and jumps to the first moment
 
 **Add text** in the editor's Text panel writes a title or caption on the video. Type the words, pick a colour and a size (S to XL), and drag the words on the picture to place them, or use **Top**, **Middle** and **Bottom**. **Dark box** puts a dark band behind the letters. Each text shows from the playhead for 3 seconds; **From here** and **To here** change that, or type the times. **Save with text** saves the kept part with the text burned in as `<name>_edit.mp4`, listed on My clips as Edited. The text uses the app's heading font, Barlow Condensed, which has Turkish and other Latin letters.
 
-**On screen in clips** sets what CS2 draws over the game: **Kill feed only** (the default) hides the HUD and the X-ray outlines and keeps the crosshair and kill feed, **Nothing** hides those too, and **Full HUD** shows everything. The command line reads it from `hud = "kill_feed"`, `"hidden"` or `"full"` under `[capture]`.
+**On screen in clips** sets what CS2 draws over the game: **Kill feed only** (the default) hides the HUD and the X-ray outlines and keeps the crosshair and kill feed, **Nothing** hides those too, and **Full HUD** shows the whole HUD. The demo playback bar, the frame rate and network numbers and the TrueView line are off in all three. The app asks CS2 for your own values first and puts them back when the clips are done. The command line reads it from `hud = "kill_feed"`, `"hidden"` or `"full"` under `[capture]`.
 
 From the command line:
 
@@ -118,7 +118,9 @@ font = "C:/Windows/Fonts/segoeuib.ttf"
 crf = 18
 ```
 
-The screen grab lives under `[capture]`: pick another monitor with `monitor = 1`, or set `input` to other ffmpeg input arguments (for example `["-f", "gdigrab", "-framerate", "60", "-i", "desktop"]` for an ffmpeg without `ddagrab`). Recordings have no sound yet.
+The screen grab lives under `[capture]`: pick another monitor with `monitor = 1`, or set `input` to other ffmpeg input arguments (for example `["-f", "gdigrab", "-framerate", "60", "-i", "desktop"]` for an ffmpeg without `ddagrab`).
+
+Clips have CS2's own sound. The app asks Windows for what CS2 plays and nothing else, so Discord, music and other programs stay out of the clip. This needs Windows 10 version 2004 or later. Side by side and vertical videos use the killer's sound. If the sound can't be recorded, or CS2 played none, the clip is made without it and the app says why.
 
 With `--manual`, `cs2clip record` does not record the screen. It prints when to start and stop your own recorder and the file name to save each recording under. Put the files in the clips folder and run `cs2clip finish <folder>` to make the videos. `finish` also redoes the videos after you change the settings, without recording again.
 
@@ -303,7 +305,7 @@ CI (`.github/workflows/ci.yml`) runs rustfmt, clippy with warnings as errors and
 - The demo link format and its host. The app accepts any `http` or `https` link that Valve's reply carries.
 - Whether `spec_player` and `-netconport` still work in today's CS2.
 - A recording against the real game. The whole path is tested with a fake CS2 console and a test pattern in place of the screen. Whether `ddagrab` sees CS2 in every window mode is open.
-- Sound. Recordings are video only for now.
+- Sound from the real game.
 - Whether 2 s after `demo_gototick` is enough for the picture to settle before recording starts.
 - How far the `spotted` flag lags behind real sight. The 120 ms floor is a guess from one demo.
 - The app on Windows and macOS. It builds on Windows in CI, but nobody has used it there.
@@ -318,6 +320,7 @@ src/model.rs      Timeline: players, tick samples, kills, shots, rounds
 src/detect/       peeks, multikills and clutches, and their scores; reads only the Timeline, tested on fake data
 src/plan.rs       moments to recording plan, console commands, ffmpeg
 src/record.rs     drives CS2 through a plan
+src/sound.rs      records what CS2 plays (WASAPI process loopback)
 src/capture.rs    records the screen with ffmpeg
 src/tools.rs      finds ffmpeg, or fetches it on Windows
 src/cs2.rs        opens CS2 for a recording and closes it after
