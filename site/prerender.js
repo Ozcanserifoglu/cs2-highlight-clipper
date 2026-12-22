@@ -8,9 +8,9 @@
 // - writes robots.txt, sitemap.xml, llms.txt and the share image of each guide
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { llmsText } from "./llms.js";
 import { shareImage } from "./share-image.js";
 import { INDEXNOW_KEY, siteUrl } from "./site-config.js";
-import { llmsText } from "./src/seo.js";
 
 const dist = (p) => new URL(`./dist/${p}`, import.meta.url);
 const { pages } = await import(new URL("./dist-ssr/entry-server.js", import.meta.url));

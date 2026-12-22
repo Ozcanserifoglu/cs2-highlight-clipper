@@ -184,7 +184,7 @@ footer p{margin:0}
 .doc figure{margin:18px 0 22px}
 .doc figcaption{font-size:14.5px;color:var(--soft);margin-top:8px}
 .crumbs{display:block;margin:0 0 18px;font-size:14.5px;color:var(--soft)}
-.crumbs a{color:var(--soft)}
+.crumbs a{color:var(--soft);display:inline-block;padding:6px 0;margin:-6px 0;min-width:24px}
 pre{background:light-dark(#17120e,#0e0a07);color:#f1e4cc;border:1px solid var(--line);border-radius:10px;padding:14px 16px;overflow-x:auto;margin:0 0 1.1em;line-height:1.5}
 pre code{background:none;padding:0;font-size:14.5px;overflow-wrap:normal}
 .toc{display:block;margin:22px 0 8px;background:var(--bg2);border-radius:12px;padding:16px 20px}
