@@ -31,6 +31,8 @@ pub struct Track {
     zero: Duration,
     /// Left, right, left, right.
     samples: Vec<i16>,
+    /// Why it ended before it was stopped, if it did.
+    pub broke: Option<String>,
 }
 
 pub(crate) fn unix_now() -> Duration {
@@ -43,7 +45,7 @@ impl Track {
     pub fn new(zero: Duration) -> Track {
         Track {
             zero,
-            samples: Vec::new(),
+            ..Track::default()
         }
     }
 
@@ -65,6 +67,16 @@ impl Track {
             data = &data[off.min(data.len())..];
         }
         self.samples.extend_from_slice(data);
+    }
+
+    /// Its length and its loudest moment, for the log.
+    pub fn describe(&self) -> String {
+        let loudest = self.samples.iter().map(|s| s.unsigned_abs()).max();
+        format!(
+            "sound: {:.1} s, loudest {:.0}%",
+            self.frames() as f32 / RATE as f32,
+            f32::from(loudest.unwrap_or(0)) / 327.68
+        )
     }
 
     /// Whether there is nothing to hear in it.
@@ -224,9 +236,7 @@ mod windows {
         let (clock, mut track) = (sound_clock(), Track::new(unix_now()));
         let _ = ready.send(());
         let mut bytes = VecDeque::new();
-        while !done.load(Ordering::Relaxed) {
-            // No event comes while CS2 plays nothing, so do not wait long.
-            let _ = event.wait_for_event(50);
+        let mut collect = |track: &mut Track| -> Result<()> {
             while capture.get_next_packet_size()?.unwrap_or(0) > 0 {
                 let info = capture.read_from_device_to_deque(&mut bytes)?;
                 let sound: Vec<i16> = bytes
@@ -248,6 +258,17 @@ mod windows {
                     (now - len, 0.1)
                 };
                 track.put(at - clock, slack, &sound);
+            }
+            Ok(())
+        };
+        while !done.load(Ordering::Relaxed) {
+            // No event comes while CS2 plays nothing, so do not wait long.
+            let _ = event.wait_for_event(50);
+            if let Err(e) = collect(&mut track) {
+                // CS2 is gone, or Windows took the sound away. What came
+                // before that still belongs to the clip.
+                track.broke = Some(format!("{e:#}"));
+                break;
             }
         }
         let _ = client.stop_stream();

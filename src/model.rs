@@ -147,6 +147,24 @@ impl Timeline {
             .find(|r| r.live_tick <= tick && r.end_tick.is_none_or(|e| tick <= e + 64 * 3))
     }
 
+    /// The last tick that can belong to `r`: its end, or for a round whose end
+    /// is not in the demo, the tick before the next one starts.
+    pub fn round_limit(&self, r: &Round) -> u32 {
+        r.end_tick.unwrap_or_else(|| {
+            let next = self.rounds.iter().map(|n| n.live_tick);
+            next.filter(|t| *t > r.live_tick)
+                .min()
+                .map(|t| t - 1)
+                .or_else(|| {
+                    self.tracks
+                        .iter()
+                        .filter_map(|t| Some(t.last()?.tick))
+                        .max()
+                })
+                .unwrap_or(0)
+        })
+    }
+
     /// Team of `slot` in the round live at `tick`, from that round's roster.
     pub fn team_at(&self, slot: Slot, tick: u32) -> Option<Team> {
         self.round_at(tick)?

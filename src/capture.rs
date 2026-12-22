@@ -291,6 +291,10 @@ pub struct FfmpegRecorder {
     /// Notes not passed on yet, and every note so far.
     notes: Vec<String>,
     noted: Vec<String>,
+    /// Lines for the log only.
+    details: Vec<String>,
+    /// What was wrong with the sound, for the end of the recording.
+    sound_problem: Option<String>,
 }
 
 /// An ffmpeg that is recording a view.
@@ -349,6 +353,8 @@ impl FfmpegRecorder {
             films_window: None,
             notes: Vec::new(),
             noted: Vec::new(),
+            details: Vec::new(),
+            sound_problem: None,
         }
     }
 
@@ -365,7 +371,11 @@ impl FfmpegRecorder {
         match pid {
             #[cfg(windows)]
             Some(pid) => self.listen_to(Box::new(crate::sound::ProcessSound::new(pid))),
-            _ => log("Recording without sound: the app did not find the CS2 it opened"),
+            _ => {
+                let why = "Recording without sound: the app did not find the CS2 it opened";
+                self.sound_problem = Some(why.into());
+                log(why);
+            }
         }
     }
 
@@ -419,7 +429,23 @@ impl FfmpegRecorder {
         }
     }
 
+    /// What was wrong with the sound of the views so far, if anything.
+    pub fn sound_problem(&self) -> Option<&str> {
+        self.sound_problem.as_deref()
+    }
+
+    fn sound_note(&mut self, line: String) {
+        self.sound_problem.get_or_insert_with(|| line.clone());
+        self.note(line);
+    }
+
     fn join_sound(&mut self, run: &Running, track: Result<Track>) {
+        if let Ok(t) = &track {
+            self.details.push(t.describe());
+            if let Some(why) = &t.broke {
+                self.sound_note(format!("The sound stopped before the picture did: {why}"));
+            }
+        }
         let joined = track.and_then(|t| {
             if t.is_silent() {
                 return Ok(false);
@@ -429,11 +455,11 @@ impl FfmpegRecorder {
         });
         match joined {
             Ok(true) => {}
-            Ok(false) => self.note(
+            Ok(false) => self.sound_note(
                 "CS2 played no sound. Check its volume in the game and in the Windows volume mixer."
                     .into(),
             ),
-            Err(e) => self.note(format!("The sound could not be recorded: {e:#}")),
+            Err(e) => self.sound_note(format!("The sound could not be recorded: {e:#}")),
         }
     }
 }
@@ -485,7 +511,7 @@ impl Recorder for FfmpegRecorder {
         let listening = match self.sound.as_mut().map(|s| s.start()) {
             Some(Ok(())) => true,
             Some(Err(e)) => {
-                self.note(format!("The sound could not be recorded: {e:#}"));
+                self.sound_note(format!("The sound could not be recorded: {e:#}"));
                 false
             }
             None => false,
@@ -546,12 +572,10 @@ impl Recorder for FfmpegRecorder {
                 break status;
             }
             if Instant::now() > deadline {
+                // The file stays playable, and the sound can still go in.
                 let _ = run.child.kill();
-                let _ = run.child.wait();
-                bail!(
-                    "the screen recorder did not stop; {} may be cut short",
-                    run.out.display()
-                );
+                self.note("The screen recorder did not stop by itself, so the app ended it".into());
+                break run.child.wait()?;
             }
             sleep(Duration::from_millis(50));
         };
@@ -573,6 +597,10 @@ impl Recorder for FfmpegRecorder {
 
     fn notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
+    }
+
+    fn details(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.details)
     }
 }
 

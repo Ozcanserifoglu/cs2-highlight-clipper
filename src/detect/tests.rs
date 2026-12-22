@@ -581,3 +581,45 @@ fn views_stay_away_from_the_end_of_the_demo() {
     // The kill itself is never cut off.
     assert_eq!(ends(kill + 70), [kill + 64, kill + 64]);
 }
+
+/// Shaped like a real Valve demo: no `round_end` came for round 11, and the
+/// clutching player lived through the next rounds and got five more kills.
+/// The clip was planned to the end of the match, 303 s.
+#[test]
+fn a_round_without_an_end_does_not_make_an_endless_clip() {
+    let mut f = one_v_two();
+    f.tl.rounds[0].end_tick = None;
+    let k1 = clean_peek(&mut f, 0.0, 8);
+    f.tl.kills.last_mut().unwrap().victim = 2;
+    let k2 = k1 + 400;
+    f.shot(0, k2, "ak47");
+    f.kill(0, 3, k2, "ak47", false);
+    let last = k1 + 300 * 64;
+    f.hold_last(0, last);
+    f.tl.last_tick = last + 200;
+    let roster = f.tl.rounds[0].roster.clone();
+    let later = |number: u32, live_tick: u32, f: &mut Fixture| {
+        f.tl.rounds.push(Round {
+            number,
+            live_tick,
+            roster: roster.clone(),
+            ..Default::default()
+        });
+        f.shot(0, live_tick + 900, "awp");
+        f.kill(0, 2, live_tick + 900, "awp", false);
+        f.kill(0, 3, live_tick + 1500, "awp", false);
+    };
+    later(2, k2 + 1500, &mut f);
+    later(3, k2 + 8000, &mut f);
+
+    let m = find_moments(&f.tl, &Config::default(), Some(0));
+    let c = m.iter().find(|m| m.start_tick < k1).unwrap();
+    assert_eq!(c.title, "1v2 clutch · peek");
+    assert_eq!(c.kills.len(), 2, "kills of later rounds are not in it");
+    // Won with the last enemy's death, and two seconds to see it.
+    assert_eq!(c.end_tick, k2 + 128);
+    for m in &m {
+        let s = f.tl.seconds((m.end_tick - m.start_tick) as f32);
+        assert!(s < 45.0, "{} is {s} s long", m.title);
+    }
+}

@@ -13,7 +13,7 @@ use crate::download::decode_share_code;
 use crate::fetch::account::Account;
 use crate::fetch::account::steam_relay;
 use crate::fetch::gc::{MatchLookup, Replay, demo_file_name, find_replay, recent_matches};
-use crate::fetch::library::{Entry, Library, Source, Status, Summary};
+use crate::fetch::library::{ANALYSIS, Entry, Library, Source, Status, Summary};
 use crate::fetch::net::{Body, Http, read_text};
 use crate::fetch::steam::{Scan, ScanRequest, ScanStop, scan_new_codes};
 use crate::fetch::unpack::{unpack_file, unpack_reader_to_file};
@@ -819,6 +819,57 @@ pub fn reanalyze(ctx: &mut Ctx, key: &str) -> Result<Entry> {
     Ok(out)
 }
 
+/// Library keys of matches whose moments were found by an older app and whose
+/// demo is still there.
+pub fn outdated(lib: &Library) -> Vec<String> {
+    lib.entries
+        .iter()
+        .filter(|e| e.status == Status::Analyzed)
+        .filter(|e| e.summary.as_ref().is_some_and(|s| s.analysis < ANALYSIS))
+        .filter(|e| e.demo.as_ref().is_some_and(|d| d.is_file()))
+        .map(|e| e.key.clone())
+        .collect()
+}
+
+/// Find the moments of the [`outdated`] matches again. A match that cannot be
+/// read stays as it was. Returns how many were read.
+pub fn refresh_analyses(
+    dir: &Path,
+    settings: &Settings,
+    log: &mut dyn FnMut(&str),
+) -> Result<usize> {
+    let keys = outdated(&Library::load(dir)?);
+    let mut read = 0;
+    for (i, key) in keys.iter().enumerate() {
+        log(&format!(
+            "Reading your matches again for this version ({} of {})",
+            i + 1,
+            keys.len()
+        ));
+        let Some(e) = Library::load(dir)?.get(key).cloned() else {
+            continue;
+        };
+        let (Some(demo), Some(old)) = (&e.demo, &e.summary) else {
+            continue;
+        };
+        let steamid = Account::load(dir)?.steamid.trim().to_string();
+        let player = Some(steamid)
+            .filter(|s| !s.is_empty())
+            .or_else(|| old.player.clone());
+        let Ok(a) = analyze_demo(demo, player.as_deref(), settings) else {
+            continue;
+        };
+        // Loaded again: this took a while and something else can have saved.
+        let mut lib = Library::load(dir)?;
+        if let Some(e) = lib.get_mut(key) {
+            e.summary = Some(a.summary);
+            lib.save(dir)?;
+            read += 1;
+        }
+    }
+    Ok(read)
+}
+
 /// `1-abc.dem.gz` -> `1-abc.dem`.
 fn plain_demo_name(name: &str) -> String {
     let lower = name.to_lowercase();
@@ -1489,5 +1540,34 @@ mod tests {
             r.sentence(),
             "No new matches. The last 8 matches Steam lists are older than 30 days."
         );
+    }
+
+    #[test]
+    fn matches_from_an_older_version_are_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let demo = dir.path().join("a.dem");
+        std::fs::write(&demo, b"not a demo").unwrap();
+        let mut lib = Library::default();
+        for (key, analysis, file) in [
+            ("old", 0, Some(demo.clone())),
+            ("new", ANALYSIS, Some(demo)),
+            ("gone", 0, Some(dir.path().join("gone.dem"))),
+        ] {
+            let mut e = Entry::new(key.into(), Source::Folder, 1);
+            e.status = Status::Analyzed;
+            e.demo = file;
+            e.summary = Some(Summary {
+                moments: 4,
+                analysis,
+                ..Default::default()
+            });
+            lib.add(e);
+        }
+        lib.save(dir.path()).unwrap();
+        assert_eq!(outdated(&lib), ["old"]);
+        // One that cannot be read keeps what it had.
+        let n = refresh_analyses(dir.path(), &Settings::default(), &mut |_| {}).unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(Library::load(dir.path()).unwrap(), lib);
     }
 }

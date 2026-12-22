@@ -19,6 +19,7 @@ use cs2_clipper::fetch::net::UreqHttp;
 use cs2_clipper::fetch::steam_login;
 use cs2_clipper::fetch::steamgc::InAppGc;
 use cs2_clipper::fetch::sync::{Ctx, check_steam, fetch_demos, import_file};
+use cs2_clipper::fetch::sync::{outdated, refresh_analyses};
 use cs2_clipper::fetch::watch::FolderWatcher;
 use cs2_clipper::fetch::{Account, Entry, Event, Library, Outcome, Source, Status, Step, app_dir};
 use cs2_clipper::install::{self, Place};
@@ -109,6 +110,8 @@ pub struct MatchesView {
     rec_announce: bool,
     /// Stops the running clip making when the player comes back.
     rec_cancel: Option<Arc<AtomicBool>>,
+    /// Whether matches an older version read have been looked for.
+    refreshed: bool,
     /// Next look at whether the player is away.
     next_auto_check: Option<Instant>,
     /// Whether the desktop and Start menu shortcuts exist, once Windows has
@@ -157,6 +160,7 @@ impl Default for MatchesView {
             rec_result: None,
             rec_announce: false,
             rec_cancel: None,
+            refreshed: false,
             next_auto_check: None,
             shortcuts: Arc::new(Mutex::new(None)),
             log: VecDeque::new(),
@@ -253,7 +257,7 @@ impl MatchesView {
                 None,
                 log,
             )
-            .map(|made| format!("Made {} videos. They are on My clips.", made.len()))
+            .map(|made| made.sentence())
             .map_err(|e| format!("{e:#}"))
         });
     }
@@ -315,7 +319,7 @@ impl MatchesView {
                 None,
                 log,
             )
-            .map(|made| format!("Made {} videos. They are on My clips.", made.len()))
+            .map(|made| made.sentence())
             .map_err(|e| format!("{e:#}"))
         });
     }
@@ -649,6 +653,17 @@ impl MatchesView {
         }
         if !self.wanted.is_empty() && !self.busy() {
             self.get_wanted(ctx, settings);
+        }
+        if !self.refreshed && !self.busy() && !self.rec_busy() {
+            self.refreshed = true;
+            if !outdated(&self.library).is_empty() {
+                let settings = settings.clone();
+                self.start(ctx, move |home, log, _| {
+                    refresh_analyses(home, &settings, log)
+                        .map(|_| String::new())
+                        .map_err(|e| format!("{e:#}"))
+                });
+            }
         }
     }
 

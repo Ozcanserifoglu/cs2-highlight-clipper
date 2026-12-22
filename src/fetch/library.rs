@@ -84,7 +84,14 @@ pub struct Summary {
     pub best_title: Option<String>,
     /// Full analysis as JSON, next to the demo.
     pub moments_file: Option<PathBuf>,
+    /// The [`ANALYSIS`] the moments were found with.
+    pub analysis: u32,
 }
+
+/// Goes up when the app finds moments in another way, so that matches
+/// analysed before are read again. 1: rounds without an end in the demo no
+/// longer run on to the end of the match.
+pub const ANALYSIS: u32 = 1;
 
 impl Summary {
     pub fn from_moments(player: Option<String>, moments: &[Moment]) -> Summary {
@@ -98,6 +105,7 @@ impl Summary {
             best_score: moments.first().map(|m| m.score),
             best_title: moments.first().map(|m| m.title.clone()),
             moments_file: None,
+            analysis: ANALYSIS,
         }
     }
 }

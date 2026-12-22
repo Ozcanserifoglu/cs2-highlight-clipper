@@ -44,8 +44,19 @@ pub fn read_demo(path: &Path) -> Result<Vec<u8>> {
 
 /// Parse demo bytes that are already in memory.
 pub fn parse_bytes(bytes: &[u8]) -> Result<Timeline> {
+    parse_with(bytes, true)
+}
+
+/// The same for a demo without `round_end` events, for the tests.
+#[doc(hidden)]
+pub fn parse_without_round_end(bytes: &[u8]) -> Result<Timeline> {
+    parse_with(bytes, false)
+}
+
+fn parse_with(bytes: &[u8], round_end: bool) -> Result<Timeline> {
     let mut parser = Parser::from_slice(bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
     let collector: Rc<RefCell<Collector>> = parser.register_observer::<Collector>();
+    collector.borrow_mut().no_round_end = !round_end;
     parser.run_to_end().map_err(|e| anyhow::anyhow!("{e}"))?;
     let c = collector.take();
     Ok(c.finish())
@@ -66,6 +77,8 @@ struct Collector {
     live_players: BTreeMap<Slot, (Team, bool)>,
     total_rounds_played: i64,
     last_tick: u32,
+    /// Leave `round_end` events out.
+    no_round_end: bool,
 }
 
 impl Collector {
@@ -89,6 +102,20 @@ impl Collector {
             shots: self.shots,
             rounds: self.rounds,
             last_tick: self.last_tick,
+        }
+    }
+
+    /// Some Valve demos have no `round_end` for a round. The game's own state
+    /// tells the same on the same tick: who won, and one more round played.
+    fn end_round_by_state(&mut self, tick: u32, win_status: i64) {
+        if let Some(r) = self.rounds.last_mut()
+            && r.end_tick.is_none()
+            && tick > r.live_tick
+            && (win_status != 0 || self.total_rounds_played >= i64::from(r.number))
+        {
+            r.end_tick = Some(tick);
+            r.winner = Team::from_num(win_status.max(0) as u64)
+                .filter(|t| matches!(t, Team::T | Team::Ct));
         }
     }
 
@@ -121,6 +148,8 @@ impl Collector {
             if let Some(n) = prop_i64(rules, "m_pGameRules.m_totalRoundsPlayed") {
                 self.total_rounds_played = n;
             }
+            let won = prop_i64(rules, "m_pGameRules.m_iRoundWinStatus").unwrap_or(0);
+            self.end_round_by_state(tick, won);
         }
 
         for index in 1..=MAX_PLAYER_SLOTS {
@@ -258,7 +287,7 @@ impl Collector {
                     roster,
                 });
             }
-            "round_end" => {
+            "round_end" if !self.no_round_end => {
                 if let Some(r) = self.rounds.last_mut()
                     && r.end_tick.is_none()
                 {

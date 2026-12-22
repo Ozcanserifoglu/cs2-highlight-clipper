@@ -150,7 +150,7 @@ pub fn run(
                 }
                 Err(e) => return Err(e),
             };
-            made += files.len();
+            made += files.files.len();
             matches += 1;
         }
         if let Some(e) = lib.get_mut(&key) {

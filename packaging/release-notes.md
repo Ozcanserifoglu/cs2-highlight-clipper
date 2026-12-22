@@ -1,5 +1,9 @@
 CS Clipper, <https://csclipper.com>.
 
+New in 0.12.2: a clip ends when its moment does, and the recording goes on to your opponents' views. In some Valve demos the end of a round is missing. A clutch in such a round got the kills of later rounds too, and its clip ran on to the end of the match from your view only. The app now reads the end of the round from the game's own state in the demo, and no clip is longer than 2 minutes. Matches you already have are read again by themselves the first time you open this version, so scores and titles can change.
+
+Also in 0.12.2: if CS2 closes while it records, the part up to there still becomes a video, with the sound recorded so far. When the sound is missing or stops early, the app now says so and why.
+
 New in 0.12.1: recording a moment in the last round no longer gets stuck. When the demo ran out, the app did not notice. It waited 45 seconds or more for every view that was left, recorded whatever CS2 showed by then, and kept CS2 open all that time. Clips now stop just before the demo runs out, and if it ends anyway, the app opens it again and goes on with the next view. A CS2 that does not close by itself is ended after 30 seconds. If something goes wrong halfway, you still get videos of what was recorded before that, and the app tells you why it stopped.
 
 New in 0.12.0: My matches shows your matches first and downloads only what you pick. **Check for new matches** lists your last 8 Competitive and Premier matches as soon as Steam answers, each with the map, the date, the score, win or loss, and your kills, deaths and assists. Press the download button on the ones you want. The row shows how far the download is, you can press several, and **Open** shows your moments when it is done. No demo downloads by itself any more, not even the newest one. The exception is **Make clips by itself while I'm away**: with that on, matches you played since the last check still download on their own.
