@@ -547,7 +547,7 @@ impl ClipperApp {
                 theme::header(
                     ui,
                     "Overlay",
-                    "The caption and the watermark on your videos",
+                    "The caption, the watermark and the outro on your videos",
                 );
             }
             View::Matches => {

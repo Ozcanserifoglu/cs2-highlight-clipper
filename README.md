@@ -91,7 +91,7 @@ A view in the last round stops 3 s before the demo runs out, because CS2 can end
 
 **Add text** in the editor's Text panel writes a title or caption on the video. Type the words, pick a colour, a font, what stands behind the letters (**Shadow**, **Outline**, **Box** or **Tag**) and a size (S to XL), and drag the words on the picture to place them, or use **Top**, **Middle** and **Bottom**. **Comes in** and **Leaves** set its animation and play it once over the picture when you pick one. Each text shows from the playhead for 3 seconds; **From here** and **To here** change that, or type the times. **Save with text** saves the kept part with the text burned in as `<name>_edit.mp4`, listed on My clips as Edited. The **Watermark** section under it puts a watermark on that copy. It starts switched off, since the clip may carry yours already.
 
-**Overlay** in the sidebar sets what every finished video carries, with a preview on a frame of your newest clip. See [The caption and the watermark](#the-caption-and-the-watermark).
+**Overlay** in the sidebar sets what every finished video carries, with a preview on a frame of your newest clip. See [The caption, the watermark and the outro](#the-caption-the-watermark-and-the-outro).
 
 **Cut the quiet time between kills** is on. A clutch can last 45 seconds with ten seconds of action in it, so the videos keep the 4 seconds before each kill and the 2 seconds after it, a little more at the start and the end, and leave out the rest. A gap shorter than 2 seconds stays in. If the clutch ends in another way than your last kill, with a defuse for example, that moment stays in as well. Turn it off in the Recording box to get the whole recording. On the command line it is `cut = false` under `[finish]`.
 
