@@ -345,6 +345,7 @@ pub fn run() -> Result<ExitCode> {
                 real_time: !dry_run,
                 out_dir: Some(out.clone()),
                 cancel: None,
+                borrow: file_cfg.capture.hud.borrow(),
                 setup: file_cfg.capture.hud.setup(),
                 cleanup: cs2_clipper::capture::Hud::restore(),
             };
@@ -361,15 +362,6 @@ pub fn run() -> Result<ExitCode> {
             } else {
                 None
             };
-            let mut recorder: Box<dyn record::Recorder> = match &tools {
-                Some(t) => Box::new(FfmpegRecorder::new(
-                    t.ffmpeg.clone(),
-                    file_cfg.capture.clone(),
-                    out.clone(),
-                    true,
-                )),
-                None => Box::new(record::Manual),
-            };
             let mut session = if dry_run {
                 None
             } else {
@@ -378,6 +370,21 @@ pub fn run() -> Result<ExitCode> {
                     Duration::from_secs(180),
                     &mut |l| println!("{l}"),
                 )?)
+            };
+            let mut recorder: Box<dyn record::Recorder> = match &tools {
+                Some(t) => {
+                    let mut r = FfmpegRecorder::new(
+                        t.ffmpeg.clone(),
+                        file_cfg.capture.clone(),
+                        out.clone(),
+                        true,
+                    );
+                    if session.as_ref().is_some_and(|s| s.launched) {
+                        r.listen_to_cs2(cs2_clipper::cs2::process_id(), &mut |l| println!("{l}"));
+                    }
+                    Box::new(r)
+                }
+                None => Box::new(record::Manual),
             };
             let mut dry = record::DryRun;
             let con: &mut dyn record::Console = match session.as_mut() {

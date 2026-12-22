@@ -256,6 +256,78 @@ pub trait Recorder {
     fn start(&mut self, file: &str) -> Result<()>;
     /// Stop, and say where the recording went when the recorder knows.
     fn stop(&mut self) -> Result<Option<PathBuf>>;
+    /// What the player should know about the recordings since the last call.
+    fn notes(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// A CS2 setting the recording changes and puts back after. CS2 saves many of
+/// these when it closes, so a value left behind would show up in the player's
+/// next match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Borrowed {
+    pub name: &'static str,
+    /// Its value while recording.
+    pub value: &'static str,
+    /// CS2's own default, put back when CS2 did not say what it was before.
+    pub default: &'static str,
+}
+
+impl Borrowed {
+    pub const fn new(name: &'static str, value: &'static str, default: &'static str) -> Borrowed {
+        Borrowed {
+            name,
+            value,
+            default,
+        }
+    }
+}
+
+/// The value CS2 prints for the setting `name`, as in `cl_showfps = 0` or
+/// `"cl_showfps" = "0"`. Only numbers, `true` and `false` count, because it
+/// is sent back to CS2 later.
+fn value_in(line: &str, name: &str) -> Option<String> {
+    let at = line.find(name)?;
+    if line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let rest = line[at + name.len()..].trim_start_matches('"').trim_start();
+    let value = rest
+        .strip_prefix('=')?
+        .trim_start_matches([' ', '"'])
+        .split([' ', '"'])
+        .next()?;
+    let known = matches!(value, "true" | "false") || value.parse::<f32>().is_ok_and(f32::is_finite);
+    known.then(|| value.to_string())
+}
+
+/// The commands that put `settings` back to what they are now. Asks CS2 for
+/// the values, and uses its defaults for any it does not give.
+fn put_back(console: &mut dyn Console, settings: &[Borrowed]) -> Result<Vec<String>> {
+    let mark = console.mark();
+    let mut lines = Vec::new();
+    if console.heard_back() && !settings.is_empty() {
+        for s in settings {
+            console.send(s.name)?;
+        }
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            lines = console.since(mark);
+            let told = |s: &Borrowed| lines.iter().any(|l| value_in(l, s.name).is_some());
+            if settings.iter().all(told) || Instant::now() >= end {
+                break;
+            }
+            sleep(Duration::from_millis(50));
+        }
+    }
+    Ok(settings
+        .iter()
+        .map(|s| {
+            let was = lines.iter().find_map(|l| value_in(l, s.name));
+            format!("{} {}", s.name, was.as_deref().unwrap_or(s.default))
+        })
+        .collect())
 }
 
 /// No recorder: tells you when to press your own record hotkey.
@@ -286,6 +358,8 @@ pub struct RecordOptions {
     pub out_dir: Option<PathBuf>,
     /// Set from outside to stop before the next view.
     pub cancel: Option<Arc<AtomicBool>>,
+    /// CS2 settings to change for the recording and put back after it.
+    pub borrow: Vec<Borrowed>,
     /// Sent once the demo has loaded (what the HUD shows, see
     /// [`crate::capture::Hud`]).
     pub setup: Vec<String>,
@@ -297,8 +371,27 @@ pub struct RecordOptions {
 pub const CANCELLED: &str = "recording stopped before it was done";
 
 /// Walk the plan: send console commands for each POV and record it. Returns
-/// what was recorded, ready for [`crate::finish`].
+/// what was recorded, ready for [`crate::finish`]. CS2's settings are put
+/// back also when the recording is stopped or goes wrong.
 pub fn run(
+    plan: &RecordingPlan,
+    console: &mut dyn Console,
+    recorder: &mut dyn Recorder,
+    opts: &RecordOptions,
+    log: &mut dyn FnMut(&str),
+) -> Result<Vec<RecordedClip>> {
+    let before = put_back(console, &opts.borrow)?;
+    let done = film(plan, console, recorder, opts, log);
+    for line in opts.cleanup.iter().chain(&before) {
+        let sent = console.send(line);
+        if done.is_ok() {
+            sent?;
+        }
+    }
+    done
+}
+
+fn film(
     plan: &RecordingPlan,
     console: &mut dyn Console,
     recorder: &mut dyn Recorder,
@@ -310,6 +403,16 @@ pub fn run(
             sleep(Duration::from_secs_f32(s));
         }
     };
+    // Once before the demo, so that its playback bar never comes up, and once
+    // after, in case loading the demo sets any of them again.
+    let quiet: Vec<String> = opts
+        .borrow
+        .iter()
+        .map(|b| format!("{} {}", b.name, b.value))
+        .collect();
+    for line in &quiet {
+        console.send(line)?;
+    }
     let loading = console.mark();
     for line in &plan.load_console {
         console.send(line)?;
@@ -318,7 +421,7 @@ pub fn run(
     if opts.real_time && !ticks {
         wait(opts.load_wait_s);
     }
-    for line in &opts.setup {
+    for line in quiet.iter().chain(&opts.setup) {
         console.send(line)?;
     }
     let mut done = Vec::new();
@@ -372,6 +475,9 @@ pub fn run(
                 console.send(line)?;
             }
             let raw = recorder.stop()?;
+            for note in recorder.notes() {
+                log(&note);
+            }
             let file = match (raw, &opts.out_dir) {
                 (Some(raw), Some(dir)) => {
                     if opts.real_time {
@@ -404,9 +510,6 @@ pub fn run(
             tick_rate: plan.tick_rate,
             povs,
         });
-    }
-    for line in &opts.cleanup {
-        console.send(line)?;
     }
     Ok(done)
 }
@@ -577,6 +680,7 @@ pub fn record_and_finish(
         real_time: true,
         out_dir: Some(out.to_path_buf()),
         cancel,
+        borrow: settings.capture.hud.borrow(),
         setup: settings.capture.hud.setup(),
         cleanup: crate::capture::Hud::restore(),
     };
@@ -588,6 +692,9 @@ pub fn record_and_finish(
     );
     let mut cs2 = connect_or_launch(cs2_console, Duration::from_secs(180), log)?;
     cs2.con.transcript_to(&out.join("cs2-console.log"));
+    if cs2.launched {
+        rec.listen_to_cs2(crate::cs2::process_id(), log);
+    }
     log("Loading the demo in CS2");
     let mut clips = Vec::new();
     let mut result = Ok(());
@@ -770,6 +877,80 @@ mod tests {
         assert_eq!(says("couldn't open file ServerConfig.vdf"), None);
     }
 
+    #[test]
+    fn reads_the_value_of_a_setting() {
+        let v = |l: &str| value_in(l, "cl_showfps");
+        assert_eq!(v("cl_showfps = 2").as_deref(), Some("2"));
+        assert_eq!(
+            v("[Console] cl_showfps = 0 ( def. 0 )").as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            v("\"cl_showfps\" = \"true\" client").as_deref(),
+            Some("true")
+        );
+        // An echo, another setting, and something that is no plain value.
+        assert_eq!(v("] cl_showfps"), None);
+        assert_eq!(v("old_cl_showfps = 1"), None);
+        assert_eq!(v("cl_showfps_log = 1"), None);
+        assert_eq!(v("cl_showfps = 1;quit"), None);
+    }
+
+    /// A console that knows two settings and stops working at the demo.
+    struct Settled(Vec<String>);
+    impl Console for Settled {
+        fn send(&mut self, line: &str) -> Result<()> {
+            self.0.push(line.to_string());
+            if line.starts_with("playdemo") {
+                bail!("no demo today");
+            }
+            Ok(())
+        }
+        fn heard_back(&self) -> bool {
+            true
+        }
+        fn since(&self, _mark: usize) -> Vec<String> {
+            vec!["a_setting = 7".into(), "b_setting = false".into()]
+        }
+    }
+
+    #[test]
+    fn puts_the_players_settings_back_after_a_failure() {
+        let opts = RecordOptions {
+            load_wait_s: 0.0,
+            seek_wait_s: 0.0,
+            ranks: vec![],
+            real_time: false,
+            out_dir: None,
+            cancel: None,
+            borrow: vec![
+                Borrowed::new("a_setting", "0", "1"),
+                Borrowed::new("b_setting", "0", "true"),
+            ],
+            setup: vec![],
+            cleanup: vec!["cl_drawhud 1".into()],
+        };
+        let mut con = Settled(Vec::new());
+        let e = run(&short_plan(), &mut con, &mut Manual, &opts, &mut |_| {}).unwrap_err();
+        assert_eq!(e.to_string(), "no demo today");
+        assert_eq!(
+            con.0,
+            [
+                "a_setting",
+                "b_setting",
+                "a_setting 0",
+                "b_setting 0",
+                "playdemo \"a.dem\"",
+                "cl_drawhud 1",
+                "a_setting 7",
+                "b_setting false",
+            ]
+        );
+        // One that CS2 does not answer for goes to its default.
+        let b = [Borrowed::new("c_setting", "0", "3")];
+        assert_eq!(put_back(&mut con, &b).unwrap(), ["c_setting 3"]);
+    }
+
     /// A CS2 stand-in: a paused jump lands `short` ticks before the target,
     /// and every tick question moves a playing demo on by `step` ticks.
     struct FakeCs2 {
@@ -907,6 +1088,7 @@ mod tests {
             real_time: false,
             out_dir: Some(out.path().to_path_buf()),
             cancel: None,
+            borrow: vec![],
             setup: vec![],
             cleanup: vec![],
         };
@@ -1084,6 +1266,7 @@ mod tests {
             real_time: true,
             out_dir: None,
             cancel: None,
+            borrow: vec![],
             setup: vec![],
             cleanup: vec![],
         };
@@ -1267,7 +1450,12 @@ mod tests {
         // The console connection closes when recording is done, which ends
         // the fake CS2.
         let sent = cs2.join().unwrap();
-        assert_eq!(sent[0], "playdemo a.dem");
-        assert_eq!(sent.iter().filter(|l| *l == "demo_resume").count(), 2);
+        let count = |line: &str| sent.iter().filter(|l| *l == line).count();
+        assert_eq!(count("demo_resume"), 2);
+        // The playback bar is off before the demo loads and back at the end.
+        let at = |line: &str| sent.iter().position(|l| l == line).unwrap();
+        assert!(at("demo_ui_mode 0") < at("playdemo a.dem"));
+        assert!(at("demo_ui_mode 2") > at("demo_resume"));
+        assert_eq!(count("demo_ui_mode 0"), 2);
     }
 }

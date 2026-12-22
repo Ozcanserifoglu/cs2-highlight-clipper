@@ -43,7 +43,8 @@ egui_kittest = "0.38.1"
 
 [target.'cfg(windows)'.dependencies]
 libloading = "0.9"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse"] }
+wasapi = "0.28"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [build-dependencies]
 winresource = "0.1.34"

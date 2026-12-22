@@ -19,5 +19,6 @@ pub mod parse;
 pub mod plan;
 pub mod player;
 pub mod record;
+pub mod sound;
 pub mod tools;
 pub mod update;

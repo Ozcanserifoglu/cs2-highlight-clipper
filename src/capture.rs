@@ -5,17 +5,23 @@
 //! recorders do. CS2 should run in fullscreen windowed or windowed mode on
 //! that monitor. Each view is written to its own `.mkv` file, which stays
 //! playable even if the recording is cut short.
+//!
+//! The sound comes from [`crate::sound`], next to ffmpeg. ffmpeg prints the
+//! time of day at its first frame, so the sound can be cut to start with the
+//! picture and joined to the `.mkv` when the view is done.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::thread::sleep;
+use std::sync::{Arc, Mutex};
+use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::record::Recorder;
+use crate::record::{Borrowed, Recorder};
+use crate::sound::{Sound, Track, unix_now};
 use crate::tools::command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,21 +72,11 @@ impl Hud {
         }
     }
 
-    /// Console commands that set it up once the demo has loaded. Both
-    /// hiding modes also turn off the spectator X-ray outlines.
+    /// Console commands that set it up once the demo has loaded.
     pub fn setup(self) -> Vec<String> {
         let lines: &[&str] = match self {
-            Hud::KillFeed => &[
-                "cl_drawhud 1",
-                "cl_draw_only_deathnotices 1",
-                "spec_show_xray 0",
-            ],
-            Hud::Hidden => &[
-                "sv_cheats 1",
-                "cl_draw_only_deathnotices 0",
-                "cl_drawhud 0",
-                "spec_show_xray 0",
-            ],
+            Hud::KillFeed => &["cl_drawhud 1", "cl_draw_only_deathnotices 1"],
+            Hud::Hidden => &["sv_cheats 1", "cl_draw_only_deathnotices 0", "cl_drawhud 0"],
             Hud::Full => &["cl_drawhud 1", "cl_draw_only_deathnotices 0"],
         };
         lines.iter().map(|l| l.to_string()).collect()
@@ -88,13 +84,20 @@ impl Hud {
 
     /// Put the HUD back, for a CS2 the player keeps using.
     pub fn restore() -> Vec<String> {
-        [
-            "cl_drawhud 1",
-            "cl_draw_only_deathnotices 0",
-            "spec_show_xray 1",
-        ]
-        .map(String::from)
-        .to_vec()
+        ["cl_drawhud 1", "cl_draw_only_deathnotices 0"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    /// CS2 settings to change while recording. What CS2 draws for the person
+    /// watching a demo goes away whatever the HUD shows. Both hiding modes
+    /// also turn off the spectator X-ray outlines.
+    pub fn borrow(self) -> Vec<Borrowed> {
+        let mut b = DEMO_VIEW.to_vec();
+        if self != Hud::Full {
+            b.push(Borrowed::new("spec_show_xray", "0", "1"));
+        }
+        b
     }
 
     /// The name used in settings files and `account.toml`.
@@ -110,6 +113,26 @@ impl Hud {
         Hud::ALL.into_iter().find(|h| h.key() == key.trim())
     }
 }
+
+/// The playback bar, the frame rate and network numbers and the TrueView line,
+/// all off. Names, values and defaults are from CS2's own list of settings.
+/// The last one is about sound: CS2 goes quiet behind another window.
+const DEMO_VIEW: [Borrowed; 10] = [
+    Borrowed::new("demo_ui_mode", "0", "2"),
+    Borrowed::new("cl_trueview_show_status", "0", "2"),
+    Borrowed::new("cl_showfps", "0", "0"),
+    Borrowed::new("cl_hud_telemetry_frametime_show", "0", "1"),
+    Borrowed::new("cl_hud_telemetry_ping_show", "0", "1"),
+    Borrowed::new("cl_hud_telemetry_net_misdelivery_show", "0", "1"),
+    Borrowed::new("cl_hud_telemetry_net_detailed", "0", "0"),
+    Borrowed::new("cl_hud_telemetry_net_quality_graph_show", "0", "0"),
+    Borrowed::new("cl_hud_telemetry_serverrecvmargin_graph_show", "0", "0"),
+    Borrowed::new("snd_mute_losefocus", "0", "1"),
+];
+
+/// A filter that leaves the picture alone and prints the time of day at the
+/// first frame, as an error so that ffmpeg shows it at every log level.
+const SAY_START: &str = "setpts='PTS+0*if(eq(N,0),print(time(0),16),0)'";
 
 impl Default for CaptureSettings {
     fn default() -> Self {
@@ -149,10 +172,15 @@ impl CaptureSettings {
                     self.monitor, self.framerate
                 ),
                 "-vf".into(),
-                "hwdownload,format=bgra".into(),
+                format!("hwdownload,format=bgra,{SAY_START}"),
             ]);
         } else {
             a.extend(self.input.iter().cloned());
+            // ffmpeg takes one filter; leave the player's own in place.
+            let filters = ["-vf", "-filter:v", "-filter_complex", "-lavfi"];
+            if !self.input.iter().any(|a| filters.contains(&a.as_str())) {
+                a.extend(["-vf".into(), SAY_START.into()]);
+            }
         }
         a.extend(self.encoder.iter().cloned());
         a.extend(["-pix_fmt".into(), "yuv420p".into()]);
@@ -167,7 +195,53 @@ pub struct FfmpegRecorder {
     settings: CaptureSettings,
     dir: PathBuf,
     real_time: bool,
-    running: Option<(Child, PathBuf)>,
+    running: Option<Running>,
+    sound: Option<Box<dyn Sound>>,
+    /// Notes not passed on yet, and every note so far.
+    notes: Vec<String>,
+    noted: Vec<String>,
+}
+
+/// An ffmpeg that is recording a view.
+struct Running {
+    child: Child,
+    out: PathBuf,
+    /// When ffmpeg was started, since the Unix epoch.
+    spawned: Duration,
+    /// What ffmpeg has printed so far.
+    said: Arc<Mutex<String>>,
+    reader: Option<JoinHandle<()>>,
+    listening: bool,
+}
+
+impl Running {
+    /// What ffmpeg complained about, once it has ended.
+    fn complaint(&mut self) -> String {
+        if let Some(r) = self.reader.take() {
+            let _ = r.join();
+        }
+        let said = self.said.lock().unwrap();
+        let lines: Vec<&str> = said.lines().filter(|l| start_in(l).is_none()).collect();
+        lines.join("\n").trim().to_string()
+    }
+
+    /// When the picture starts. An ffmpeg that did not say counts from its
+    /// start, which can put the sound a moment early.
+    fn picture_start(&self) -> Duration {
+        let said = self.said.lock().unwrap();
+        said.lines().find_map(start_in).unwrap_or(self.spawned)
+    }
+}
+
+/// The time in the line that [`SAY_START`] prints. Some versions of ffmpeg
+/// write `[Eval @ 0x7f0212378a20] 1797939922.448672`, others the bare number.
+fn start_in(line: &str) -> Option<Duration> {
+    let line = line.trim();
+    let number = match line.strip_prefix("[Eval @ ") {
+        Some(rest) => rest.split_once("] ")?.1,
+        None => line,
+    };
+    Duration::try_from_secs_f64(number.parse().ok()?).ok()
 }
 
 impl FfmpegRecorder {
@@ -179,16 +253,82 @@ impl FfmpegRecorder {
             dir,
             real_time,
             running: None,
+            sound: None,
+            notes: Vec::new(),
+            noted: Vec::new(),
+        }
+    }
+
+    /// Record this sound with every view from now on.
+    pub fn listen_to(&mut self, sound: Box<dyn Sound>) {
+        self.sound = Some(sound);
+    }
+
+    /// Record the sound of the CS2 that the app opened, and nothing else on
+    /// the PC. Without a process to listen to, the clips stay silent.
+    pub fn listen_to_cs2(&mut self, pid: Option<u32>, log: &mut dyn FnMut(&str)) {
+        match pid {
+            #[cfg(windows)]
+            Some(pid) => self.listen_to(Box::new(crate::sound::ProcessSound::new(pid))),
+            _ => log("Recording without sound: the app did not find the CS2 it opened"),
+        }
+    }
+
+    /// Say something once, however many views it happens in.
+    fn note(&mut self, line: String) {
+        if !self.noted.contains(&line) {
+            self.noted.push(line.clone());
+            self.notes.push(line);
+        }
+    }
+
+    fn join_sound(&mut self, run: &Running, track: Result<Track>) {
+        let joined = track.and_then(|t| {
+            if t.is_silent() {
+                return Ok(false);
+            }
+            add_sound(&self.ffmpeg, &run.out, &t.wav_from(run.picture_start()))?;
+            Ok(true)
+        });
+        match joined {
+            Ok(true) => {}
+            Ok(false) => self.note(
+                "CS2 played no sound. Check its volume in the game and in the Windows volume mixer."
+                    .into(),
+            ),
+            Err(e) => self.note(format!("The sound could not be recorded: {e:#}")),
         }
     }
 }
 
-fn stderr_of(child: &mut Child) -> String {
-    let mut s = String::new();
-    if let Some(e) = child.stderr.as_mut() {
-        let _ = e.take(4096).read_to_string(&mut s);
+/// Put `wav` under the picture of `video`, which keeps its length. The video
+/// stays as it was when that fails.
+fn add_sound(ffmpeg: &Path, video: &Path, wav: &[u8]) -> Result<()> {
+    let sound = video.with_extension("wav");
+    let both = video.with_extension("sound.mkv");
+    let made = std::fs::write(&sound, wav)
+        .with_context(|| format!("writing {}", sound.display()))
+        .and_then(|()| {
+            let out = command(ffmpeg)
+                .args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+                .arg(video)
+                .arg("-i")
+                .arg(&sound)
+                .args(["-map", "0:v", "-map", "1:a", "-c:v", "copy"])
+                .args(["-af", "apad", "-c:a", "pcm_s16le", "-shortest"])
+                .arg(&both)
+                .output()
+                .with_context(|| format!("starting {}", ffmpeg.display()))?;
+            if !out.status.success() {
+                bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+            }
+            std::fs::rename(&both, video).with_context(|| format!("replacing {}", video.display()))
+        });
+    let _ = std::fs::remove_file(&sound);
+    if made.is_err() {
+        let _ = std::fs::remove_file(&both);
     }
-    s.trim().to_string()
+    made
 }
 
 impl Recorder for FfmpegRecorder {
@@ -203,6 +343,16 @@ impl Recorder for FfmpegRecorder {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| file.to_string());
         let out = self.dir.join(format!("{stem}.mkv"));
+        // Before the picture, so that the sound covers all of it.
+        let listening = match self.sound.as_mut().map(|s| s.start()) {
+            Some(Ok(())) => true,
+            Some(Err(e)) => {
+                self.note(format!("The sound could not be recorded: {e:#}"));
+                false
+            }
+            None => false,
+        };
+        let spawned = unix_now();
         let mut child = command(&self.ffmpeg)
             .args(self.settings.args(&out))
             .stdin(Stdio::piped())
@@ -210,52 +360,89 @@ impl Recorder for FfmpegRecorder {
             .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("starting {}", self.ffmpeg.display()))?;
+        let said = Arc::new(Mutex::new(String::new()));
+        let reader = child.stderr.take().map(|e| {
+            let said = said.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(e).split(b'\n').map_while(|l| l.ok()) {
+                    let mut said = said.lock().unwrap();
+                    if said.len() < 4096 {
+                        said.push_str(&String::from_utf8_lossy(&line));
+                        said.push('\n');
+                    }
+                }
+            })
+        });
+        let mut run = Running {
+            child,
+            out,
+            spawned,
+            said,
+            reader,
+            listening,
+        };
         if self.real_time {
             sleep(Duration::from_secs_f32(self.settings.start_wait_s));
         }
-        if let Some(status) = child.try_wait()? {
-            let err = stderr_of(&mut child);
-            bail!("the screen recorder stopped at once ({status}): {err}");
+        if let Some(status) = run.child.try_wait()? {
+            bail!(
+                "the screen recorder stopped at once ({status}): {}",
+                run.complaint()
+            );
         }
-        self.running = Some((child, out));
+        self.running = Some(run);
         Ok(())
     }
 
     fn stop(&mut self) -> Result<Option<PathBuf>> {
-        let Some((mut child, out)) = self.running.take() else {
+        let Some(mut run) = self.running.take() else {
             return Ok(None);
         };
         // `q` asks ffmpeg to finish the file properly.
-        if let Some(mut stdin) = child.stdin.take() {
+        if let Some(mut stdin) = run.child.stdin.take() {
             let _ = stdin.write_all(b"q");
         }
         let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            if let Some(status) = child.try_wait()? {
-                if !out.is_file() {
-                    let err = stderr_of(&mut child);
-                    bail!("the screen recorder wrote nothing ({status}): {err}");
-                }
-                return Ok(Some(out));
+        let status = loop {
+            if let Some(status) = run.child.try_wait()? {
+                break status;
             }
             if Instant::now() > deadline {
-                let _ = child.kill();
-                let _ = child.wait();
+                let _ = run.child.kill();
+                let _ = run.child.wait();
                 bail!(
                     "the screen recorder did not stop; {} may be cut short",
-                    out.display()
+                    run.out.display()
                 );
             }
             sleep(Duration::from_millis(50));
+        };
+        let track = match self.sound.as_mut() {
+            Some(s) if run.listening => Some(s.stop()),
+            _ => None,
+        };
+        if !run.out.is_file() {
+            bail!(
+                "the screen recorder wrote nothing ({status}): {}",
+                run.complaint()
+            );
         }
+        if let Some(track) = track {
+            self.join_sound(&run, track);
+        }
+        Ok(Some(run.out))
+    }
+
+    fn notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
     }
 }
 
 impl Drop for FfmpegRecorder {
     fn drop(&mut self) {
-        if let Some((mut child, _)) = self.running.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(mut run) = self.running.take() {
+            let _ = run.child.kill();
+            let _ = run.child.wait();
         }
     }
 }
@@ -275,6 +462,8 @@ mod tests {
             a.iter()
                 .any(|x| x == "ddagrab=output_idx=1:framerate=60:draw_mouse=0")
         );
+        // The time is read from frames that are off the graphics card already.
+        assert!(a.contains(&format!("hwdownload,format=bgra,{SAY_START}")));
         assert_eq!(a.last().unwrap(), "x.mkv");
         assert_eq!(s.needs_filter(), Some("ddagrab"));
     }
@@ -321,6 +510,155 @@ mod tests {
             .unwrap();
         assert!(secs > 0.5, "{secs}");
         assert_eq!(r.stop().unwrap(), None);
+    }
+
+    #[test]
+    fn reads_when_the_picture_starts() {
+        assert_eq!(
+            start_in("[Eval @ 0x7f0212378a20] 1797939922.448672"),
+            Duration::try_from_secs_f64(1_797_939_922.448672).ok()
+        );
+        assert_eq!(start_in("12.5\r"), Some(Duration::from_millis(12_500)));
+        assert_eq!(start_in("[ddagrab @ 0x7f] 12"), None);
+        // A filter of the player's own stays the only one.
+        let s = CaptureSettings {
+            input: ["-i", "desktop", "-vf", "hflip"].map(String::from).to_vec(),
+            ..Default::default()
+        };
+        let a = s.args(Path::new("x.mkv"));
+        assert_eq!(a.iter().filter(|x| *x == "-vf").count(), 1);
+    }
+
+    #[test]
+    fn the_demo_view_is_off_in_every_mode() {
+        for h in Hud::ALL {
+            let b = h.borrow();
+            assert!(b.iter().any(|b| (b.name, b.value) == ("demo_ui_mode", "0")));
+            assert_eq!(b.iter().any(|b| b.name == "spec_show_xray"), h != Hud::Full);
+        }
+    }
+
+    /// Sound that beeps `after` seconds past each start.
+    struct Beep {
+        after: f64,
+        started: Arc<Mutex<Duration>>,
+        broken: bool,
+    }
+
+    impl Sound for Beep {
+        fn start(&mut self) -> Result<()> {
+            if self.broken {
+                bail!("no sound here");
+            }
+            *self.started.lock().unwrap() = unix_now();
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<Track> {
+            let mut t = Track::new(*self.started.lock().unwrap());
+            if self.after > 0.0 {
+                t.put(self.after, 0.02, &vec![12000; 9600]);
+            }
+            Ok(t)
+        }
+    }
+
+    fn record_with(sound: Beep) -> Option<(tempfile::TempDir, PathBuf, Duration, Vec<String>)> {
+        if !crate::tools::command("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            eprintln!("ffmpeg not found, skipping");
+            return None;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let s = CaptureSettings {
+            input: ["-re", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30"]
+                .map(String::from)
+                .to_vec(),
+            ..Default::default()
+        };
+        let mut r = FfmpegRecorder::new("ffmpeg".into(), s, dir.path().to_path_buf(), true);
+        r.listen_to(Box::new(sound));
+        r.start("a.mp4").unwrap();
+        sleep(Duration::from_millis(1500));
+        let picture = r.running.as_ref().unwrap().picture_start();
+        let out = r.stop().unwrap().unwrap();
+        let notes = r.notes();
+        assert!(r.notes().is_empty());
+        Some((dir, out, picture, notes))
+    }
+
+    /// Each stream's type and length, and the samples of the sound.
+    fn sound_of(video: &Path) -> (bool, Vec<i16>, f32) {
+        let o = crate::tools::command("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type:format=duration",
+            ])
+            .args(["-of", "csv=p=0"])
+            .arg(video)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(o.stdout).unwrap();
+        let secs = text.lines().last().unwrap().trim().parse().unwrap();
+        let has = text.contains("audio");
+        let o = crate::tools::command("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(video)
+            .args(["-f", "s16le", "-ac", "2", "-ar", "48000", "-"])
+            .output()
+            .unwrap();
+        let samples = o
+            .stdout
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
+            .collect();
+        (has, samples, secs)
+    }
+
+    #[test]
+    fn the_sound_lands_where_the_picture_was() {
+        let started = Arc::new(Mutex::new(Duration::ZERO));
+        let Some((dir, out, picture, notes)) = record_with(Beep {
+            after: 1.0,
+            started: started.clone(),
+            broken: false,
+        }) else {
+            return;
+        };
+        assert!(notes.is_empty(), "{notes:?}");
+        let (has, samples, secs) = sound_of(&out);
+        assert!(has);
+        let heard = samples.iter().position(|s| *s != 0).unwrap() as f64 / 96_000.0;
+        // The beep came a second after the sound started, and the picture
+        // started a little after that.
+        let late = (picture - *started.lock().unwrap()).as_secs_f64();
+        assert!(late > 0.0 && late < 0.9, "{late}");
+        assert!((heard - (1.0 - late)).abs() < 0.03, "{heard} {late}");
+        // The sound is as long as the picture and nothing else is left over.
+        assert!((samples.len() as f32 / 96_000.0 - secs).abs() < 0.1);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn keeps_the_picture_when_there_is_no_sound() {
+        for (broken, says) in [(true, "no sound here"), (false, "CS2 played no sound")] {
+            let Some((_dir, out, _, notes)) = record_with(Beep {
+                after: 0.0,
+                started: Arc::default(),
+                broken,
+            }) else {
+                return;
+            };
+            assert!(notes.len() == 1 && notes[0].contains(says), "{notes:?}");
+            let (has, _, secs) = sound_of(&out);
+            assert!(!has && secs > 0.5);
+        }
     }
 
     #[test]

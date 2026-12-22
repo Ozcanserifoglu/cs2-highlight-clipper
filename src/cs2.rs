@@ -115,6 +115,29 @@ pub fn is_running() -> bool {
         .is_ok_and(|o| lists_cs2(&String::from_utf8_lossy(&o.stdout)))
 }
 
+/// The process id of CS2 in a `tasklist` listing made with `/FO CSV`.
+pub fn cs2_pid(tasklist: &str) -> Option<u32> {
+    tasklist.lines().find_map(|l| {
+        let mut cells = l.trim().split("\",\"");
+        let name = cells.next()?.trim_start_matches('"');
+        name.eq_ignore_ascii_case("cs2.exe")
+            .then(|| cells.next()?.parse().ok())?
+    })
+}
+
+/// The process id of the CS2 on this PC. After [`connect_or_launch`] opened
+/// one that is the app's own, since it refuses to start next to another.
+pub fn process_id() -> Option<u32> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let out = crate::tools::command("tasklist")
+        .args(["/FI", "IMAGENAME eq cs2.exe", "/NH", "/FO", "CSV"])
+        .output()
+        .ok()?;
+    cs2_pid(&String::from_utf8_lossy(&out.stdout))
+}
+
 /// A console connection to CS2, and whether the app opened that CS2.
 pub struct Session {
     pub con: Netcon,
@@ -285,6 +308,15 @@ mod tests {
         assert!(!lists_cs2(
             "INFO: No tasks are running which match the specified criteria.\r\n"
         ));
+    }
+
+    #[test]
+    fn finds_the_process_id_of_cs2() {
+        assert_eq!(
+            cs2_pid("\r\n\"cs2.exe\",\"12345\",\"Console\",\"1\",\"2,000,000 K\"\r\n"),
+            Some(12345)
+        );
+        assert_eq!(cs2_pid("INFO: No tasks are running.\r\n"), None);
     }
 
     #[test]
