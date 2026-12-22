@@ -1,6 +1,6 @@
 [package]
 name = "cs2-clipper"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 description = "Find clutches, multikills and good peeks in CS2 demos and plan the clips"
 repository = "https://github.com/Ozcanserifoglu/cs2-highlight-clipper"

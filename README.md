@@ -87,6 +87,8 @@ Before each view the app asks CS2 which tick the demo is on (`demo_info`) and wa
 
 **Watch and cut** opens a video inside the app; when a clip has several videos (full, vertical, cuts) it asks which. Play and pause with the button or the space bar, and drag the position or click the bar under it to jump. Set the part to keep with **Start here** and **End here** at the playhead, or type the times, then **Save the cut**: the kept part is saved as a new video next to the clip (`<name>_trim.mp4`) and shows up on My clips as a cut. The original stays as it is. The preview has no sound; the cut keeps any sound the video has.
 
+**Add text** in the editor's Text panel writes a title or caption on the video. Type the words, pick a colour and a size (S to XL), and drag the words on the picture to place them, or use **Top**, **Middle** and **Bottom**. **Dark box** puts a dark band behind the letters. Each text shows from the playhead for 3 seconds; **From here** and **To here** change that, or type the times. **Save with text** saves the kept part with the text burned in as `<name>_edit.mp4`, listed on My clips as Edited. The text uses the app's heading font, Barlow Condensed, which has Turkish and other Latin letters.
+
 **On screen in clips** sets what CS2 draws over the game: **Kill feed only** (the default) hides the HUD and the X-ray outlines and keeps the crosshair and kill feed, **Nothing** hides those too, and **Full HUD** shows everything. The command line reads it from `hud = "kill_feed"`, `"hidden"` or `"full"` under `[capture]`.
 
 From the command line:

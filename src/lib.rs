@@ -14,6 +14,7 @@ pub mod finish;
 pub mod geometry;
 pub mod install;
 pub mod model;
+pub mod overlay;
 pub mod parse;
 pub mod plan;
 pub mod player;

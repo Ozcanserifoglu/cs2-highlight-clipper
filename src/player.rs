@@ -1,6 +1,6 @@
-//! Watching and trimming a finished video inside the app, with ffmpeg doing
-//! the decoding: ffprobe reads the size and length, ffmpeg streams small RGBA
-//! frames the window can draw, and a trim is a new file cut by ffmpeg.
+//! Watching a finished video inside the app, with ffmpeg doing the
+//! decoding: ffprobe reads the size and length, and ffmpeg streams small RGBA
+//! frames the window can draw. Saving an edit is in [`crate::overlay`].
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -339,80 +339,6 @@ impl Job {
     }
 }
 
-/// Where a trimmed copy of `video` goes: `<name>_trim.mp4`, or
-/// `<name>_trim2.mp4` and on when that exists.
-pub fn trimmed_name(video: &Path) -> PathBuf {
-    let stem = video
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "clip".into());
-    let dir = video.parent().unwrap_or(Path::new("."));
-    (1..)
-        .map(|n| {
-            let suffix = if n == 1 { String::new() } else { n.to_string() };
-            dir.join(format!("{stem}_trim{suffix}.mp4"))
-        })
-        .find(|p| !p.exists())
-        .expect("some name is free")
-}
-
-/// The ffmpeg arguments that cut `from`..`to` seconds of `input` into `out`.
-/// The cut is encoded again so it starts on the exact frame.
-pub fn trim_args(input: &Path, from: f32, to: f32, crf: u8, out: &Path) -> Vec<String> {
-    let mut a: Vec<String> = ["-y", "-hide_banner", "-loglevel", "error", "-nostdin"]
-        .map(String::from)
-        .to_vec();
-    if from > 0.0 {
-        a.extend(["-ss".into(), format!("{from:.3}")]);
-    }
-    a.extend([
-        "-i".into(),
-        input.to_string_lossy().into_owned(),
-        "-t".into(),
-        format!("{:.3}", (to - from).max(0.05)),
-        "-map".into(),
-        "0:v:0".into(),
-        "-map".into(),
-        "0:a?".into(),
-        "-c:v".into(),
-        "libx264".into(),
-        "-preset".into(),
-        "veryfast".into(),
-        "-crf".into(),
-        crf.to_string(),
-        "-pix_fmt".into(),
-        "yuv420p".into(),
-        "-c:a".into(),
-        "aac".into(),
-        "-movflags".into(),
-        "+faststart".into(),
-        out.to_string_lossy().into_owned(),
-    ]);
-    a
-}
-
-/// Cut `from`..`to` seconds of `input` into a new file next to it. Returns
-/// the new file.
-pub fn trim(ffmpeg: &Path, input: &Path, from: f32, to: f32, crf: u8) -> Result<PathBuf> {
-    if to <= from {
-        bail!("the end of the cut has to come after its start");
-    }
-    let out = trimmed_name(input);
-    let result = command(ffmpeg)
-        .args(trim_args(input, from, to, crf, &out))
-        .stdin(Stdio::null())
-        .output()
-        .context("starting ffmpeg")?;
-    if !result.status.success() || !out.is_file() {
-        let _ = std::fs::remove_file(&out);
-        bail!(
-            "ffmpeg could not cut the video: {}",
-            String::from_utf8_lossy(&result.stderr).trim()
-        );
-    }
-    Ok(out)
-}
-
 /// `m:ss.d` for the timeline.
 pub fn clock(seconds: f32) -> String {
     let s = seconds.max(0.0);
@@ -449,17 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn names_and_args_for_a_trim() {
-        let dir = tempfile::tempdir().unwrap();
-        let v = dir.path().join("01_a.mp4");
-        assert_eq!(trimmed_name(&v), dir.path().join("01_a_trim.mp4"));
-        std::fs::write(dir.path().join("01_a_trim.mp4"), b"x").unwrap();
-        assert_eq!(trimmed_name(&v), dir.path().join("01_a_trim2.mp4"));
-        let a = trim_args(&v, 1.5, 4.0, 18, Path::new("o.mp4"));
-        let s = a.join(" ");
-        assert!(s.contains("-ss 1.500 -i"), "{s}");
-        assert!(s.contains("-t 2.500"), "{s}");
-        assert!(s.ends_with("o.mp4"));
+    fn clock_reads_minutes_and_seconds() {
         assert_eq!(clock(75.25), "1:15.2");
         assert_eq!(clock(3.0), "0:03.0");
     }
@@ -490,7 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn plays_seeks_and_trims_with_ffmpeg() {
+    fn plays_and_seeks_with_ffmpeg() {
         let Some((ffmpeg, ffprobe)) = tools() else {
             return;
         };
@@ -530,12 +446,5 @@ mod tests {
         }
         assert!((25..=35).contains(&frames), "{frames} frames");
         assert!(last_at > 2.8 && last_at < 3.1, "{last_at}");
-        drop(d);
-
-        let cut = trim(&ffmpeg, &v, 0.5, 2.0, 23).unwrap();
-        assert_eq!(cut.file_name().unwrap(), "clip_trim.mp4");
-        let ci = probe(&ffprobe, &cut).unwrap();
-        assert!((ci.seconds - 1.5).abs() < 0.15, "{ci:?}");
-        assert!(trim(&ffmpeg, &v, 2.0, 1.0, 23).is_err());
     }
 }

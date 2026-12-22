@@ -1,6 +1,7 @@
-//! Watching a clip inside the app and cutting its start and end. Frames come
-//! from [`cs2_clipper::player::Decoder`]; the cut is saved as a new file next
-//! to the clip, so the original stays as it was.
+//! Watching a clip inside the app, cutting its start and end and writing
+//! text on it. Frames come from [`cs2_clipper::player::Decoder`]; the edit is
+//! saved by [`cs2_clipper::overlay::export`] as a new file next to the clip,
+//! so the original stays as it was.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::time::Instant;
 use eframe::egui::{self, Align, Layout, RichText};
 use egui_phosphor::regular as icon;
 
+use cs2_clipper::overlay::{self, COLORS, TextLayer};
 use cs2_clipper::player::{self, Decoder, Event, Frame, Info, clock};
 
 use super::theme::{self, ACCENT, LINE, MUTED, RED};
@@ -49,6 +51,11 @@ pub struct Editor {
     pub cut_to: f32,
     saving: Option<Receiver<Result<PathBuf, String>>>,
     message: Option<(String, bool)>,
+    /// Text on the video, drawn in order.
+    pub layers: Vec<TextLayer>,
+    pub selected: Option<usize>,
+    /// The layer being dragged on the picture.
+    dragging: Option<usize>,
 }
 
 impl Editor {
@@ -82,6 +89,9 @@ impl Editor {
             cut_to: info.seconds,
             saving: None,
             message: None,
+            layers: Vec::new(),
+            selected: None,
+            dragging: None,
         })
     }
 
@@ -195,9 +205,12 @@ impl Editor {
         let (tx, rx) = channel();
         let (ffmpeg, video) = (self.ffmpeg.clone(), self.video.clone());
         let (from, to) = (self.cut_from, self.cut_to);
+        let layers = self.layers.clone();
+        let height = self.info.height;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let r = player::trim(&ffmpeg, &video, from, to, 18).map_err(|e| format!("{e:#}"));
+            let r = overlay::export(&ffmpeg, &video, height, from, to, &layers)
+                .map_err(|e| format!("{e:#}"));
             let _ = tx.send(r);
             ctx.request_repaint();
         });
@@ -242,21 +255,32 @@ impl Editor {
         });
         ui.add_space(8.0);
 
-        // The picture, as large as fits.
+        egui::Panel::right("editor_text")
+            .resizable(false)
+            .exact_size(320.0)
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                left: 14,
+                ..Default::default()
+            }))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("editor_text")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.text_panel(ui));
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| self.main(ui, &ctx));
+        action
+    }
+
+    fn main(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        // The picture, as large as fits, with the text on it.
         let aspect = self.decoder.width as f32 / self.decoder.height.max(1) as f32;
         let room = ui.available_size() - egui::vec2(0.0, 190.0);
         let h = room.y.max(120.0).min(room.x / aspect);
         let size = egui::vec2(h * aspect, h);
-        ui.vertical_centered(|ui| match &self.texture {
-            Some(t) => {
-                ui.add(egui::Image::new((t.id(), size)).corner_radius(8));
-            }
-            None => {
-                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                ui.painter().rect_filled(rect, 8, theme::NAV);
-                ui.put(rect, egui::Spinner::new());
-            }
-        });
+        ui.vertical_centered(|ui| self.picture(ui, size));
         ui.add_space(8.0);
 
         // Playhead.
@@ -355,16 +379,21 @@ impl Editor {
         ui.horizontal(|ui| {
             let whole = self.cut_from <= 0.01 && self.cut_to >= seconds - 0.01;
             let busy = self.saving.is_some();
+            let text = self.layers.iter().any(|l| !l.text.trim().is_empty());
+            let label = if text {
+                format!("{}  Save with text", icon::TEXT_T)
+            } else {
+                format!("{}  Save the cut", icon::SCISSORS)
+            };
             if ui
-                .add_enabled(
-                    !whole && !busy,
-                    theme::primary(format!("{}  Save the cut", icon::SCISSORS)),
+                .add_enabled((!whole || text) && !busy, theme::primary(label))
+                .on_hover_text(
+                    "Saves the kept part, with its text, as a new video next to this one",
                 )
-                .on_hover_text("Saves the kept part as a new video next to this one")
-                .on_disabled_hover_text("Move the start or the end first")
+                .on_disabled_hover_text("Move the start or the end, or add text, first")
                 .clicked()
             {
-                self.save(&ctx);
+                self.save(ctx);
             }
             if busy {
                 ui.spinner();
@@ -381,7 +410,260 @@ impl Editor {
                 );
             });
         });
-        action
+    }
+
+    /// Where a layer's text sits on the picture `rect`, and its laid out
+    /// words.
+    fn layout(
+        ui: &egui::Ui,
+        l: &TextLayer,
+        rect: egui::Rect,
+    ) -> (egui::Rect, std::sync::Arc<egui::Galley>) {
+        let font = egui::FontId::new(
+            (l.size * rect.height()).max(4.0),
+            egui::FontFamily::Name(theme::HEAD.into()),
+        );
+        let [r, g, b] = l.color;
+        let text = if l.text.trim().is_empty() {
+            "Your text"
+        } else {
+            l.text.trim()
+        };
+        let galley = ui.painter().layout(
+            text.to_string(),
+            font,
+            egui::Color32::from_rgb(r, g, b),
+            f32::INFINITY,
+        );
+        let centre = rect.min + egui::vec2(l.x * rect.width(), l.y * rect.height());
+        (egui::Rect::from_center_size(centre, galley.size()), galley)
+    }
+
+    fn picture(&mut self, ui: &mut egui::Ui, size: egui::Vec2) {
+        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Video preview"));
+        match &self.texture {
+            Some(t) => {
+                egui::Image::new((t.id(), size))
+                    .corner_radius(8)
+                    .paint_at(ui, rect);
+            }
+            None => {
+                ui.painter().rect_filled(rect, 8, theme::NAV);
+                ui.put(rect, egui::Spinner::new());
+            }
+        }
+        let p = ui.painter_at(rect);
+        let mut hit = None;
+        for (i, l) in self.layers.iter().enumerate() {
+            let selected = self.selected == Some(i);
+            if !l.shows_at(self.pos) && !selected {
+                continue;
+            }
+            let (area, galley) = Self::layout(ui, l, rect);
+            // Outside its time, or still empty, the text shows faded: an
+            // empty layer is not saved.
+            let faded = !l.shows_at(self.pos) || l.text.trim().is_empty();
+            if l.backdrop {
+                p.rect_filled(
+                    area.expand(rect.height() * 0.012),
+                    0,
+                    egui::Color32::from_black_alpha(140),
+                );
+            } else {
+                p.galley_with_override_text_color(
+                    area.min + egui::vec2(2.0, 2.0),
+                    galley.clone(),
+                    egui::Color32::from_black_alpha(180),
+                );
+            }
+            if faded {
+                p.galley_with_override_text_color(
+                    area.min,
+                    galley,
+                    egui::Color32::from_white_alpha(90),
+                );
+            } else {
+                p.galley(area.min, galley, egui::Color32::WHITE);
+            }
+            if selected {
+                p.rect_stroke(
+                    area.expand(4.0),
+                    4,
+                    egui::Stroke::new(1.5, ACCENT),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            // Where the press began, so a quick drag still picks the words
+            // it started on.
+            let at = ui
+                .input(|inp| inp.pointer.press_origin())
+                .or_else(|| resp.interact_pointer_pos());
+            if at.is_some_and(|at| area.expand(6.0).contains(at)) {
+                hit = Some(i);
+            }
+        }
+        if resp.drag_started() || resp.clicked() {
+            self.dragging = hit;
+            if hit.is_some() {
+                self.selected = hit;
+            }
+        }
+        if let Some(i) = self.dragging
+            && resp.dragged()
+            && let Some(l) = self.layers.get_mut(i)
+        {
+            let d = resp.drag_delta();
+            l.x = (l.x + d.x / rect.width()).clamp(0.0, 1.0);
+            l.y = (l.y + d.y / rect.height()).clamp(0.0, 1.0);
+        }
+        if resp.drag_stopped() {
+            self.dragging = None;
+        }
+        if hit.is_some() || self.dragging.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+    }
+
+    /// The Text section beside the picture.
+    fn text_panel(&mut self, ui: &mut egui::Ui) {
+        let seconds = self.info.seconds.max(0.01);
+        ui.horizontal(|ui| {
+            ui.label(theme::head("Text", 22.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let add = format!("{}  Add text", icon::PLUS);
+                let button = if self.layers.is_empty() {
+                    theme::primary(add)
+                } else {
+                    egui::Button::new(add)
+                };
+                if ui.add(button).clicked() {
+                    let from = self.pos.min(seconds - 0.1).max(0.0);
+                    self.layers
+                        .push(TextLayer::new("", from, (from + 3.0).min(seconds)));
+                    self.selected = Some(self.layers.len() - 1);
+                }
+            });
+        });
+        if self.layers.is_empty() {
+            ui.label(
+                RichText::new(
+                    "Write a title or a caption on the video. It shows from the playhead \
+                     for 3 seconds, and you can change that.",
+                )
+                .color(MUTED),
+            );
+            return;
+        }
+        ui.label(
+            RichText::new("Drag the words on the picture to move them.")
+                .small()
+                .color(MUTED),
+        );
+        ui.add_space(6.0);
+        let pos = self.pos;
+        let mut remove = None;
+        for i in 0..self.layers.len() {
+            let selected = self.selected == Some(i);
+            let frame = theme::card_frame(selected, false);
+            let inner = frame
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let l = &mut self.layers[i];
+                    let words = ui.label(RichText::new("Words").small().color(MUTED));
+                    let field = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut l.text)
+                                .hint_text("Your text")
+                                .desired_width(f32::INFINITY),
+                        )
+                        .labelled_by(words.id);
+                    let mut touched = field.has_focus() || field.changed();
+                    ui.horizontal(|ui| {
+                        for (name, c) in COLORS {
+                            if swatch(ui, name, c, l.color == c).clicked() {
+                                l.color = c;
+                                touched = true;
+                            }
+                        }
+                        touched |= ui.checkbox(&mut l.backdrop, "Dark box").changed();
+                    });
+                    ui.horizontal(|ui| {
+                        for (name, size) in [("S", 0.05), ("M", 0.08), ("L", 0.12), ("XL", 0.18)] {
+                            let on = (l.size - size).abs() < 0.005;
+                            if ui
+                                .add(egui::Button::selectable(on, name))
+                                .on_hover_text("Letter size")
+                                .clicked()
+                            {
+                                l.size = size;
+                                touched = true;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        for (name, y) in [("Top", 0.12), ("Middle", 0.5), ("Bottom", 0.85)] {
+                            if ui.small_button(name).clicked() {
+                                l.x = 0.5;
+                                l.y = y;
+                                touched = true;
+                            }
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Shows");
+                        let to = l.to;
+                        ui.add(
+                            egui::DragValue::new(&mut l.from)
+                                .range(0.0..=(to - 0.1).max(0.0))
+                                .speed(0.05)
+                                .custom_formatter(|v, _| clock(v as f32)),
+                        );
+                        ui.label("to");
+                        let from = l.from;
+                        ui.add(
+                            egui::DragValue::new(&mut l.to)
+                                .range(from + 0.1..=seconds)
+                                .speed(0.05)
+                                .custom_formatter(|v, _| clock(v as f32)),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button("From here")
+                            .on_hover_text("Show it from the playhead")
+                            .clicked()
+                        {
+                            l.from = pos.min(l.to - 0.1).max(0.0);
+                        }
+                        if ui
+                            .small_button("To here")
+                            .on_hover_text("Show it up to the playhead")
+                            .clicked()
+                        {
+                            l.to = pos.max(l.from + 0.1).min(seconds);
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .small_button(format!("{}  Remove", icon::TRASH))
+                                .clicked()
+                            {
+                                remove = Some(i);
+                            }
+                        });
+                    });
+                    touched
+                })
+                .inner;
+            if inner {
+                self.selected = Some(i);
+            }
+            ui.add_space(6.0);
+        }
+        if let Some(i) = remove {
+            self.layers.remove(i);
+            self.selected = None;
+        }
     }
 
     /// The timeline: the whole length, the kept part in orange and the
@@ -414,4 +696,18 @@ impl Editor {
         }
         None
     }
+}
+
+/// A round colour button, ringed when it is the current colour.
+fn swatch(ui: &mut egui::Ui, name: &str, c: [u8; 3], on: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+    let [r, g, b] = c;
+    let p = ui.painter();
+    p.circle_filled(rect.center(), 8.0, egui::Color32::from_rgb(r, g, b));
+    p.circle_stroke(rect.center(), 8.0, egui::Stroke::new(1.0, LINE));
+    if on {
+        p.circle_stroke(rect.center(), 10.5, egui::Stroke::new(2.0, ACCENT));
+    }
+    resp.on_hover_text(name)
 }

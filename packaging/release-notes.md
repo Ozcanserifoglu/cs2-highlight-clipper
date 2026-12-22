@@ -1,5 +1,7 @@
 CS Clipper, <https://csclipper.com>.
 
+New in 0.9.0: write on your clips. In Watch and cut, **Add text** puts a title or caption on the video. Type it, pick a colour and a size, drag it where you want it and set when it shows. **Save with text** saves a new copy with the text burned in; the original stays as it is.
+
 New in 0.8.0: watch a clip and cut it without leaving the app. On My clips, **Watch and cut** opens the video with play, pause and a position bar. Mark the part to keep with **Start here** and **End here**, press **Save the cut**, and the kept part is saved as a new video next to the clip. The original is left alone.
 
 New in 0.7.0: **My clips** in the sidebar shows every video the app has made, grouped by recording, with a preview frame. Play a video in your usual player, show it in Explorer, or delete a clip. Each recording now gets its own folder, named after the demo and the time.

@@ -444,6 +444,31 @@ fn editor_plays_and_saves_a_cut() {
             .iter()
             .any(|f| f.other.iter().any(|v| v.kind == "Cut"))
     });
+    // Text: add a layer, type into it and save a copy with it.
+    h.get_by_label_contains("Add text").click();
+    h.step();
+    h.step();
+    assert_eq!(h.state().clips.editing.as_ref().unwrap().layers.len(), 1);
+    h.get_by_label("Words").focus();
+    h.step();
+    h.get_by_label("Words").type_text("Şahane ACE");
+    h.step();
+    assert_eq!(
+        h.state().clips.editing.as_ref().unwrap().layers[0].text,
+        "Şahane ACE"
+    );
+    h.get_by_label("Bottom").click();
+    h.step();
+    h.get_by_label_contains("Save with text").click();
+    h.step();
+    let edit = run.join("montage_edit.mp4");
+    wait(&mut h, &|_| edit.is_file());
+    wait(&mut h, &|a| {
+        a.clips
+            .folders
+            .iter()
+            .any(|f| f.other.iter().any(|v| v.kind == "Edited"))
+    });
     h.get_by_label_contains("Back to my clips").click();
     h.step();
     assert!(h.state().clips.editing.is_none());

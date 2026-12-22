@@ -70,11 +70,25 @@ fn video(path: PathBuf, kind: &'static str) -> Option<Video> {
     Some(Video { path, kind, bytes })
 }
 
-/// Whether `name` is a cut the editor saved (`<name>_trim.mp4`, `_trim2`...).
-pub fn is_cut(name: &str) -> bool {
+/// What the editor saved under `name`, if it did: `<name>_trim.mp4` (and
+/// `_trim2`...) is a cut, `<name>_edit.mp4` a copy with text.
+pub fn edit_kind(name: &str) -> Option<&'static str> {
     let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
-    stem.rsplit_once("_trim")
-        .is_some_and(|(_, n)| n.chars().all(|c| c.is_ascii_digit()))
+    let numbered = |tag: &str| {
+        stem.rsplit_once(tag)
+            .is_some_and(|(_, n)| n.chars().all(|c| c.is_ascii_digit()))
+    };
+    if numbered("_trim") {
+        Some("Cut")
+    } else if numbered("_edit") {
+        Some("Edited")
+    } else {
+        None
+    }
+}
+
+pub fn is_cut(name: &str) -> bool {
+    edit_kind(name).is_some()
 }
 
 fn clip_of(dir: &Path, c: &RecordedClip) -> Clip {
@@ -92,7 +106,10 @@ fn clip_of(dir: &Path, c: &RecordedClip) -> Clip {
         })
         .collect();
     cuts.sort();
-    videos.extend(cuts.into_iter().filter_map(|p| video(p, "Cut")));
+    videos.extend(cuts.into_iter().filter_map(|p| {
+        let kind = edit_kind(&p.file_name()?.to_string_lossy())?;
+        video(p, kind)
+    }));
     Clip {
         id: c.id.clone(),
         title: c.title.clone(),
@@ -124,8 +141,8 @@ pub fn read_folder(dir: &Path) -> Option<Folder> {
         .filter(|p| p.is_file() && is_video(p) && !known.contains(&p))
         .filter_map(|p| {
             let name = p.file_name()?.to_string_lossy().to_ascii_lowercase();
-            let kind = if is_cut(&name) {
-                "Cut"
+            let kind = if let Some(k) = edit_kind(&name) {
+                k
             } else if name.starts_with("montage_vertical") {
                 "Montage, vertical"
             } else if name.starts_with("montage") {
@@ -359,6 +376,8 @@ mod tests {
     fn cuts_belong_to_their_clip() {
         assert!(is_cut("01_a_trim.mp4") && is_cut("01_a_vertical_trim3.mp4"));
         assert!(!is_cut("01_a.mp4") && !is_cut("trimmer.mp4") && !is_cut("x_trimmed.mp4"));
+        assert_eq!(edit_kind("01_a_edit2.mp4"), Some("Edited"));
+        assert_eq!(edit_kind("01_a_editor.mp4"), None);
         let dir = folder_with_two_clips();
         std::fs::write(dir.path().join("01_a_trim.mp4"), b"x").unwrap();
         std::fs::write(dir.path().join("montage_trim.mp4"), b"x").unwrap();
