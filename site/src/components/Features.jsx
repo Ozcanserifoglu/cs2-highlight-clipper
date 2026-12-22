@@ -1,3 +1,4 @@
+import articles from "../articles/index.js";
 import { moments, parts } from "../data.jsx";
 
 function Moment({ score, title, detail, tags }) {
@@ -25,19 +26,27 @@ export default function Features() {
       <div className="wrap split">
         <div>
           <h2>It knows a clutch from a lucky spray</h2>
-          <p>Most clip tools fire on simple rules: three kills, a headshot, a knife. CS Clipper looks at how the kill happened.</p>
           <p>
-            For a peek it measures how fast you swung out, whether you stopped in time to shoot straight, how long you took to
-            react once the enemy was visible, and where your crosshair sat. A one tap after a clean counter strafe ranks above
-            the same kill sprayed down at a walk.
+            Many clip tools go by simple rules, such as three kills or a headshot. CS Clipper also looks at how the kill
+            happened.
           </p>
           <p>
-            Clutches are scored by the odds you faced, from 1v1 up to 1v5, and by how well you took the fights inside them.
-            Multikills earn more when the kills come close together.
+            For a peek it measures how fast you swung out, whether you stopped in time to shoot straight, how long you
+            took to react once the enemy was visible, and where your crosshair sat. A one tap after a clean counter
+            strafe ranks above the same kill sprayed down at a walk.
+          </p>
+          {articles.some((a) => a.slug === "measuring-cs2-peeks") && (
+            <p>
+              See <a href="/guides/measuring-cs2-peeks/">what we measured in 62 kills</a> from one demo.
+            </p>
+          )}
+          <p>
+            Clutches are scored by the odds you faced, from 1v1 up to 1v5, and by how well you took the fights inside
+            them. Multikills earn more when the kills come close together.
           </p>
           <p>
-            The <b>Your best</b> card goes further. It ranks the moments of every match you have analysed, marks the ones above
-            your usual level and joins them into a montage.
+            The <b>Your best</b> card ranks the moments of every match you have analysed, marks the ones above your
+            usual level and joins them into a montage.
           </p>
         </div>
         <div>
@@ -57,7 +66,9 @@ export default function Features() {
               </div>
             ))}
           </div>
-          <p className="note">The first moment and its breakdown come from a public Mirage demo. The other two are examples.</p>
+          <p className="note">
+            The first moment and its breakdown come from a public Mirage demo. The other two are examples.
+          </p>
         </div>
       </div>
     </section>

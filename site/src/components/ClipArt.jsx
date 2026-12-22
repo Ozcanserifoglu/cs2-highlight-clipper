@@ -16,7 +16,7 @@ function View({ x, y, w, h, label, victim = false }) {
   return (
     <g>
       <rect x={x} y={y} width={w} height={h} rx="8" className={victim ? "d-victim" : "d-killer"} />
-      <path d={`M${x + w / 2} ${y + h / 2 - 9}v6m0 6v6m-15-9h6m6 0h6`} className="d-cross" />
+      <path d={`M${x + w / 2} ${y + h / 2 - 9}v6m0 6v6m-9-9h6m6 0h6`} className="d-cross" />
       <text x={x + 10} y={y + h - 10} className="d-label">
         {label}
       </text>

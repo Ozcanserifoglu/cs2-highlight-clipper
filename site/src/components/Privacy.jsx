@@ -4,24 +4,30 @@ export default function Privacy() {
   return (
     <section className="band privacy" id="privacy">
       <div className="wrap">
-        <h2>Your keys stay on your PC</h2>
-        <p>CS Clipper has no server and no account. It does not send your demos, clips or settings anywhere.</p>
+        <h2>Your demos and clips stay on your PC</h2>
+        <p>There is no CS Clipper account, and the app does not upload your demos, clips or settings.</p>
         <div className="cols">
           <div>
             <h3>Steam details</h3>
             <p>
-              To fetch your matches the app needs a Steam Web API key and a match history code. Both are saved in{" "}
-              <code>account.toml</code> in your own app folder (<code>%APPDATA%\cs2clip</code>) and sent only to Steam. The app
-              never prints them and strips them from error messages. You can revoke either one on Steam at any time.
+              To find your matches the app needs your SteamID and a match history code. Both are saved in{" "}
+              <code>account.toml</code> in your own app folder (<code>%APPDATA%\cs2clip</code>). The app never prints
+              the code and strips it from error messages. You can revoke it on Steam at any time.
+            </p>
+            <p>
+              Steam only answers that question to someone with a Web API key. A small CS Clipper server holds one so
+              that you do not have to make your own. It passes your SteamID, match history code and last share code to
+              Steam, returns the answer and stores nothing. Its{" "}
+              <a href={`${REPO_URL}/tree/main/relay`}>code is public</a> too.
             </p>
             <p>It never asks for your Steam password and does not need a second Steam account.</p>
           </div>
           <div>
             <h3>What it connects to</h3>
             <p>
-              Steam's Web API and Valve's demo servers, to find and download your matches. GitHub, once at start, to see if
-              there is a newer version, and once more to download ffmpeg before your first recording. That is the whole list, and the{" "}
-              <a href={REPO_URL}>source code</a> is public if you want to check.
+              Steam, that small server and Valve's demo servers, to find and download your matches. GitHub, once at
+              start, to see if there is a newer version, and once more to download ffmpeg before your first recording.
+              That is the whole list, and the <a href={REPO_URL}>source code</a> is public if you want to check.
             </p>
             <p>
               This website uses Google Analytics, loaded through Google Tag Manager, to count visits and see where
