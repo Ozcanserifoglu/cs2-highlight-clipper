@@ -133,7 +133,7 @@ enum Cmd {
         /// Only these clip ranks, e.g. --rank 1 --rank 3.
         #[arg(long)]
         rank: Vec<usize>,
-        #[arg(long, default_value_t = 20.0)]
+        #[arg(long, default_value_t = 60.0)]
         load_wait: f32,
         #[arg(long, default_value_t = 2.0)]
         seek_wait: f32,

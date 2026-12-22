@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 
-use crate::record::{Console, Netcon};
+use crate::record::{Console, Netcon, still_there};
 
 /// Launch options for the recording session, before `-netconport <port>`.
 pub const LAUNCH_ARGS: [&str; 3] = ["-insecure", "-novid", "-nojoy"];
@@ -198,7 +198,8 @@ pub fn connect_or_launch(addr: &str, wait: Duration, log: &mut dyn FnMut(&str)) 
     let start = Instant::now();
     loop {
         sleep(Duration::from_secs(2));
-        if let Ok(con) = Netcon::connect(addr) {
+        if let Ok(mut con) = Netcon::connect(addr) {
+            wait_for_menu(&mut con, log)?;
             log("CS2 is open");
             return Ok(Session {
                 con,
@@ -212,6 +213,30 @@ pub fn connect_or_launch(addr: &str, wait: Duration, log: &mut dyn FnMut(&str)) 
                 wait.as_secs()
             );
         }
+    }
+}
+
+/// What CS2 prints when its main menu is up.
+const MENU_UP: &str = "Host activate: Idle";
+
+/// The console port answers a second or so after CS2 starts, long before the
+/// main menu is there. A demo sent that early can be lost or crash CS2, so
+/// wait until CS2 says the menu is up.
+pub fn wait_for_menu(con: &mut dyn Console, log: &mut dyn FnMut(&str)) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        let lines = con.since(0);
+        still_there(con, &lines)?;
+        if lines.iter().any(|l| l.contains(MENU_UP)) {
+            sleep(Duration::from_secs(2));
+            return Ok(());
+        }
+        let limit = if con.heard_back() { 120 } else { 30 };
+        if start.elapsed() > Duration::from_secs(limit) {
+            log("CS2 never said its menu is up; going on anyway");
+            return Ok(());
+        }
+        sleep(Duration::from_millis(200));
     }
 }
 

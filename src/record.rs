@@ -24,10 +24,26 @@ use crate::tools::find_or_fetch;
 pub trait Console {
     fn send(&mut self, line: &str) -> Result<()>;
 
-    /// Ask CS2 which demo tick it is on (`demo_info`), waiting up to `wait`
-    /// for the answer. `None` when the console cannot tell.
+    /// Ask CS2 which demo tick it is on, waiting up to `wait` for the
+    /// answer. `None` when the console cannot tell.
     fn demo_tick(&mut self, _wait: Duration) -> Option<u32> {
         None
+    }
+
+    /// How many lines CS2 has printed so far, to read on from there with
+    /// [`Console::since`].
+    fn mark(&self) -> usize {
+        0
+    }
+
+    /// Everything CS2 printed after `mark`.
+    fn since(&self, _mark: usize) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Whether CS2 has hung up.
+    fn closed(&self) -> bool {
+        false
     }
 
     /// Whether anything has come back over this console yet.
@@ -56,7 +72,10 @@ pub struct Netcon {
 #[derive(Default)]
 struct Heard {
     lines: Vec<String>,
+    /// Lines already dropped from the front of `lines`.
+    dropped: usize,
     any: bool,
+    closed: bool,
     transcript: Option<std::fs::File>,
 }
 
@@ -83,21 +102,30 @@ impl Netcon {
                     }
                     if h.lines.len() > 4000 {
                         h.lines.drain(..2000);
+                        h.dropped += 2000;
                     }
                     h.lines.push(line);
                 }
+                output.lock().unwrap().closed = true;
             });
         }
         Ok(Netcon { stream, output })
     }
 
     /// Keep a copy of everything sent and heard in `path`, to see later what
-    /// CS2 did.
+    /// CS2 did. Starts with what CS2 has printed up to now.
     pub fn transcript_to(&mut self, path: &Path) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        self.output.lock().unwrap().transcript = std::fs::File::create(path).ok();
+        let mut h = self.output.lock().unwrap();
+        let mut file = std::fs::File::create(path).ok();
+        if let Some(f) = &mut file {
+            for line in &h.lines {
+                let _ = writeln!(f, "< {line}");
+            }
+        }
+        h.transcript = file;
     }
 }
 
@@ -121,15 +149,14 @@ impl Console for Netcon {
     }
 
     fn demo_tick(&mut self, wait: Duration) -> Option<u32> {
-        self.output.lock().unwrap().lines.clear();
-        self.send("demo_info").ok()?;
+        let mark = self.mark();
+        // Not `demo_info`: it prints the file header, which has the match's
+        // first tick in it, and does so while the demo is still loading.
+        self.send("demo_marktick").ok()?;
         let end = Instant::now() + wait;
         loop {
             sleep(Duration::from_millis(100));
-            let found = {
-                let h = self.output.lock().unwrap();
-                h.lines.iter().find_map(|l| tick_in(l))
-            };
+            let found = self.since(mark).iter().find_map(|l| tick_in(l));
             if found.is_some() || Instant::now() >= end {
                 return found;
             }
@@ -139,39 +166,89 @@ impl Console for Netcon {
     fn heard_back(&self) -> bool {
         self.output.lock().unwrap().any
     }
+
+    fn mark(&self) -> usize {
+        let h = self.output.lock().unwrap();
+        h.dropped + h.lines.len()
+    }
+
+    fn since(&self, mark: usize) -> Vec<String> {
+        let h = self.output.lock().unwrap();
+        let from = mark.saturating_sub(h.dropped).min(h.lines.len());
+        h.lines[from..].to_vec()
+    }
+
+    fn closed(&self) -> bool {
+        self.output.lock().unwrap().closed
+    }
 }
 
-/// The current tick in a line of `demo_info` output, such as
-/// `Current tick: 51234` or `tick 51234 / 160000`. Ignores tick rates.
+/// The number right after `label` in `line`.
+fn number_after(line: &str, label: &str) -> Option<u32> {
+    let rest = &line[line.find(label)? + label.len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+/// The current tick, from `Marked tick 39262 in 'a.dem'` or
+/// `Currently playing 5574 of 160517 ticks`. No other line counts: the file
+/// header also has ticks in it, and they say nothing about where the demo is.
 pub fn tick_in(line: &str) -> Option<u32> {
-    let low = line.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(i) = low[from..].find("tick") {
-        let at = from + i + 4;
-        from = at;
-        let rest = &low[at..];
-        if rest.starts_with("rate")
-            || rest.starts_with("_rate")
-            || rest.starts_with(" rate")
-            || rest.starts_with("s per")
-            || rest.starts_with(" interval")
-            || rest.starts_with("interval")
-        {
-            continue;
-        }
-        let gap: String = rest.chars().take_while(|c| !c.is_ascii_digit()).collect();
-        if gap.len() > 12 || gap.chars().any(|c| c.is_ascii_alphabetic()) {
-            continue;
-        }
-        let digits: String = rest[gap.len()..]
-            .chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
-        if let Ok(t) = digits.parse() {
-            return Some(t);
+    number_after(line, "Marked tick ").or_else(|| number_after(line, "Currently playing "))
+}
+
+/// What CS2 prints when a demo has loaded. A pause or a jump before this line
+/// crashes CS2 with "CopyNewEntity: invalid class index, out of range 0",
+/// because it has no list of the demo's classes yet.
+const DEMO_LOADED: &str = "Host activate: Playing Demo";
+
+/// How long CS2 gets to start its own jump to the first tick, which it makes
+/// about three seconds after a demo has loaded.
+const OWN_JUMP_WAIT: Duration = Duration::from_secs(8);
+
+/// The jumps in `lines`: whether one is still going on, and the tick the last
+/// finished one ended at. CS2 can print these at the end of another line.
+fn jumps(lines: &[String]) -> (bool, Option<u32>) {
+    let mut state = (false, None);
+    for l in lines {
+        if let Some(t) = number_after(l, "Demo Skipping finished at tick ") {
+            state = (false, Some(t));
+        } else if l.contains("Demo Skipping: skipping") {
+            state.0 = true;
         }
     }
-    None
+    state
+}
+
+/// An error when `lines` say that CS2 crashed, or when it has hung up.
+pub(crate) fn still_there(console: &dyn Console, lines: &[String]) -> Result<()> {
+    if let Some(at) = lines
+        .iter()
+        .find_map(|l| l.find("FATAL ERROR").map(|i| &l[i..]))
+    {
+        bail!("CS2 crashed ({at}). Close its error window and press Record again.");
+    }
+    if console.closed() {
+        bail!("CS2 closed before the recording was done. Press Record to try again.");
+    }
+    Ok(())
+}
+
+/// Why CS2 will not play the demo, when `lines` say so.
+fn refused(lines: &[String]) -> Option<&'static str> {
+    lines.iter().find_map(|l| {
+        if l.contains("REPLAY_INCOMPATIBLE")
+            || (l.contains("etwork version") && l.contains("is incompatible"))
+        {
+            Some("CS2 can't play this demo: it comes from another version of the game.")
+        } else if l.contains(".dem")
+            && (l.contains("couldn't open file") || l.contains("doesn't exist"))
+        {
+            Some("CS2 could not open the demo file. Check that it is still where it was.")
+        } else {
+            None
+        }
+    })
 }
 
 /// Starts and stops the video recording around each POV.
@@ -196,7 +273,8 @@ impl Recorder for Manual {
 }
 
 pub struct RecordOptions {
-    /// Seconds to wait after `playdemo` for the map to load.
+    /// Seconds to wait after `playdemo` for the map to load when CS2 prints
+    /// nothing over the console, so that its own word cannot be waited for.
     pub load_wait_s: f32,
     /// Seconds to wait after jumping to a tick before playing.
     pub seek_wait_s: f32,
@@ -232,10 +310,11 @@ pub fn run(
             sleep(Duration::from_secs_f32(s));
         }
     };
+    let loading = console.mark();
     for line in &plan.load_console {
         console.send(line)?;
     }
-    let ticks = opts.real_time && wait_for_demo(console, opts.load_wait_s, log);
+    let ticks = opts.real_time && wait_for_demo(console, loading, opts.load_wait_s, log)?;
     if opts.real_time && !ticks {
         wait(opts.load_wait_s);
     }
@@ -263,18 +342,25 @@ pub fn run(
                 bail!(CANCELLED);
             }
             let (play_at, after) = split_console(&pov.console);
-            for line in play_at {
+            // The camera comes after the jump: CS2 can forget a player picked
+            // while it is still jumping.
+            let (jump, camera) = split_after_jump(play_at);
+            let jumping = console.mark();
+            for line in jump {
                 console.send(line)?;
             }
-            wait(opts.seek_wait_s);
             if ticks {
-                settle_at(console, pov.goto_tick, plan.tick_rate, log)?;
+                settle_at(console, jumping, pov.goto_tick, plan.tick_rate, log)?;
             } else {
                 // No way to ask CS2 where it is: give a long jump more time,
                 // since CS2 plays through the demo to get there.
                 let far = pov.goto_tick.abs_diff(at_tick) as f32 / plan.tick_rate.max(1.0);
                 wait((far / 20.0).min(15.0));
             }
+            for line in camera {
+                console.send(line)?;
+            }
+            wait(opts.seek_wait_s);
             at_tick = pov.end_tick;
             log(&format!("recording {} ({:.1} s)", pov.file, pov.seconds));
             recorder.start(&pov.file)?;
@@ -325,56 +411,100 @@ pub fn run(
     Ok(done)
 }
 
-/// After `playdemo`: wait until CS2 says which tick the demo is on, which
-/// means the map has loaded. The first start of CS2 can take minutes, so a
-/// fixed wait is not enough. Returns whether CS2 reports ticks at all; when
-/// it does not, the caller falls back to waiting `load_wait_s`.
-fn wait_for_demo(console: &mut dyn Console, load_wait_s: f32, log: &mut dyn FnMut(&str)) -> bool {
+/// After `playdemo`: wait until CS2 says that the demo has loaded, then let it
+/// make its own jump to the first tick. `mark` is from before `playdemo`, so
+/// that an earlier demo does not count. Returns whether CS2 prints anything
+/// over this console; when it does not, the caller waits `load_wait_s`.
+fn wait_for_demo(
+    console: &mut dyn Console,
+    mark: usize,
+    load_wait_s: f32,
+    log: &mut dyn FnMut(&str),
+) -> Result<bool> {
     let start = Instant::now();
     let limit = Duration::from_secs_f32(load_wait_s.max(0.0)) + Duration::from_secs(180);
     let mut said = false;
-    loop {
-        if let Some(t) = console.demo_tick(Duration::from_secs(1)) {
-            log(&format!("The demo is playing (tick {t})"));
-            // Let the first frames draw before jumping.
-            sleep(Duration::from_secs(2));
-            return true;
+    let loaded = loop {
+        let lines = console.since(mark);
+        still_there(console, &lines)?;
+        if let Some(why) = refused(&lines) {
+            bail!(why);
+        }
+        if let Some(i) = lines.iter().position(|l| l.contains(DEMO_LOADED)) {
+            break mark + i + 1;
         }
         let waited = start.elapsed();
-        // CS2 answers nothing at all: it cannot tell us, so stop asking.
         if !console.heard_back() && waited >= Duration::from_secs(5) {
-            return false;
+            return Ok(false);
         }
         if waited >= limit {
-            log("CS2 never said which tick the demo is on; going on anyway");
-            return false;
+            bail!(
+                "CS2 did not load the demo within {} s. If it shows an error window, close it \
+                 and press Record again.",
+                limit.as_secs()
+            );
         }
         if !said && waited >= Duration::from_secs(10) {
             log("Waiting for CS2 to load the demo");
             said = true;
         }
-        sleep(Duration::from_millis(500));
+        sleep(Duration::from_millis(100));
+    };
+    log("The demo has loaded");
+    // FACEIT demos start paused on their first tick, and CS2 can crash when
+    // its own jump goes back from there. In a playing demo it is safe.
+    console.send("demo_resume")?;
+    let start = Instant::now();
+    loop {
+        let lines = console.since(loaded);
+        still_there(console, &lines)?;
+        match jumps(&lines) {
+            (false, Some(_)) => break,
+            (false, None) if start.elapsed() >= OWN_JUMP_WAIT => break,
+            _ if start.elapsed() >= JUMP_LIMIT => break,
+            _ => sleep(Duration::from_millis(100)),
+        }
     }
+    // Let the first frames draw before the app's own jump.
+    sleep(Duration::from_secs(1));
+    Ok(true)
 }
 
+/// The longest a jump through the demo can take.
+const JUMP_LIMIT: Duration = Duration::from_secs(180);
+
 /// After `demo_gototick`: wait until CS2 is on (or just before) `goto`. CS2
-/// plays through the demo to reach a tick, which takes a while for a long
-/// jump, and a paused jump can stop short of the tick; then the demo plays
-/// up to it and pauses again.
+/// says when a jump is done, and a second jump during the first can crash it,
+/// so nothing is sent while one is going on. A paused jump can stop short of
+/// the tick; then the demo plays up to it and pauses again. `mark` is from
+/// before the jump was sent.
 fn settle_at(
     console: &mut dyn Console,
+    mut mark: usize,
     goto: u32,
     tick_rate: f32,
     log: &mut dyn FnMut(&str),
 ) -> Result<()> {
     let rate = tick_rate.max(1.0);
     let near = (rate * 0.5) as u32;
-    let deadline = Instant::now() + Duration::from_secs(45);
+    let start = Instant::now();
+    let mut deadline = start + Duration::from_secs(45);
     let mut last = None;
     let mut same = 0;
     loop {
+        let lines = console.since(mark);
+        still_there(console, &lines)?;
+        let (jumping, landed) = jumps(&lines);
+        if jumping && start.elapsed() < JUMP_LIMIT {
+            deadline = Instant::now() + Duration::from_secs(45);
+            sleep(Duration::from_millis(100));
+            continue;
+        }
+        if landed.is_some_and(|t| t.abs_diff(goto) <= near) {
+            return Ok(());
+        }
         if let Some(t) = console.demo_tick(Duration::from_secs(1)) {
-            if t + near >= goto && t <= goto + near {
+            if t.abs_diff(goto) <= near {
                 return Ok(());
             }
             same = if last == Some(t) { same + 1 } else { 0 };
@@ -396,11 +526,18 @@ fn settle_at(
             }
             if same >= 2 && t > goto {
                 log(&format!("CS2 is at tick {t}, past {goto}; jumping again"));
+                mark = console.mark();
                 console.send(&format!("demo_gototick {goto}"))?;
                 same = 0;
             }
         }
         if Instant::now() >= deadline {
+            if console.heard_back() && console.since(mark).is_empty() {
+                bail!(
+                    "CS2 stopped answering. If it shows an error window, close it and press \
+                     Record again."
+                );
+            }
             log(&format!(
                 "CS2 did not reach tick {goto} (last seen {}); recording anyway",
                 last.map(|t| t.to_string())
@@ -527,6 +664,15 @@ fn split_console(lines: &[String]) -> (&[String], &[String]) {
     lines.split_at(idx)
 }
 
+/// Split the commands before the play command right after the jump.
+fn split_after_jump(lines: &[String]) -> (&[String], &[String]) {
+    let end = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("demo_goto"))
+        .map_or(lines.len(), |i| i + 1);
+    lines.split_at(end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,14 +729,45 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_tick_from_demo_info() {
-        assert_eq!(tick_in("Current tick: 51234"), Some(51234));
-        assert_eq!(tick_in("demo tick 7000 / 160000"), Some(7000));
-        assert_eq!(tick_in("Tick=12"), Some(12));
-        assert_eq!(tick_in("Tickrate: 64"), None);
-        assert_eq!(tick_in("tick rate 64, tick 900"), Some(900));
-        assert_eq!(tick_in("ticks per second 64"), None);
-        assert_eq!(tick_in("Playing demo from foo.dem"), None);
+    fn reads_the_current_tick() {
+        assert_eq!(tick_in("Marked tick 39262 in 'a.dem'"), Some(39262));
+        assert_eq!(
+            tick_in("  Currently playing 5574 of 160517 ticks. Minutes:41.80 File:a.dem"),
+            Some(5574)
+        );
+        // Lines of the file header that demo_info prints.
+        assert_eq!(tick_in("server_start_tick: 4121"), None);
+        assert_eq!(tick_in("playback_ticks: 160517"), None);
+        assert_eq!(tick_in("playing demo from 'a.dem'"), None);
+    }
+
+    #[test]
+    fn follows_jumps_in_the_console() {
+        let start = "Demo Skipping: skipping to demo tick 0 (game tick 4121)".to_string();
+        let end = "Missing file ''Demo Skipping finished at tick 0".to_string();
+        assert_eq!(jumps(&[]), (false, None));
+        assert_eq!(jumps(std::slice::from_ref(&start)), (true, None));
+        assert_eq!(jumps(&[start.clone(), end.clone()]), (false, Some(0)));
+        assert_eq!(jumps(&[start.clone(), end, start]), (true, Some(0)));
+    }
+
+    #[test]
+    fn picks_the_player_after_the_jump() {
+        let l: Vec<String> = ["demo_pause", "demo_gototick 5", "spec_player \"ann\""]
+            .map(String::from)
+            .to_vec();
+        let (jump, camera) = split_after_jump(&l);
+        assert_eq!(jump.len(), 2);
+        assert_eq!(camera, ["spec_player \"ann\""]);
+    }
+
+    #[test]
+    fn says_why_cs2_refuses_a_demo() {
+        let says = |l: &str| refused(&[l.to_string()]);
+        assert!(says("Disconnect: NETWORK_DISCONNECT_REPLAY_INCOMPATIBLE").is_some());
+        assert!(says("CDemoFile::Open: couldn't open file a.dem for reading.").is_some());
+        // CS2 prints this one on every start.
+        assert_eq!(says("couldn't open file ServerConfig.vdf"), None);
     }
 
     /// A CS2 stand-in: a paused jump lands `short` ticks before the target,
@@ -647,7 +824,7 @@ mod tests {
         let mut c = fake(0);
         c.send("demo_pause").unwrap();
         c.send("demo_gototick 5000").unwrap();
-        settle_at(&mut c, 5000, 64.0, &mut |_| {}).unwrap();
+        settle_at(&mut c, 0, 5000, 64.0, &mut |_| {}).unwrap();
         assert_eq!(c.tick, 5000);
         assert!(!c.sent.contains(&"demo_resume".to_string()));
     }
@@ -658,36 +835,18 @@ mod tests {
         c.send("demo_pause").unwrap();
         c.send("demo_gototick 5000").unwrap();
         let mut log = Vec::new();
-        settle_at(&mut c, 5000, 64.0, &mut |l| log.push(l.to_string())).unwrap();
+        settle_at(&mut c, 0, 5000, 64.0, &mut |l| log.push(l.to_string())).unwrap();
         assert!(c.tick + 32 >= 5000 && c.tick <= 5032, "at {}", c.tick);
         assert!(!c.playing, "paused again before recording");
         assert_eq!(c.sent.last().unwrap(), "demo_pause");
     }
 
     #[test]
-    fn waits_for_the_demo_to_load() {
-        // Answers only from the fourth question on, like a CS2 still loading.
-        struct Loading(u32);
-        impl Console for Loading {
-            fn send(&mut self, _: &str) -> Result<()> {
-                Ok(())
-            }
-            fn demo_tick(&mut self, _: Duration) -> Option<u32> {
-                self.0 += 1;
-                (self.0 >= 4).then_some(100)
-            }
-            fn heard_back(&self) -> bool {
-                true
-            }
-        }
-        let mut c = Loading(0);
-        assert!(wait_for_demo(&mut c, 0.0, &mut |_| {}));
-        assert_eq!(c.0, 4);
-        // A console that never answers is given up on quickly.
+    fn gives_up_quickly_on_a_console_that_never_prints() {
         let mut silent = fake(0);
         silent.answers = false;
         let t = Instant::now();
-        assert!(!wait_for_demo(&mut silent, 0.0, &mut |_| {}));
+        assert!(!wait_for_demo(&mut silent, 0, 0.0, &mut |_| {}).unwrap());
         assert!(t.elapsed() < Duration::from_secs(10));
     }
 
@@ -771,6 +930,240 @@ mod tests {
         );
         assert_eq!(con.0[0], "playdemo a");
         assert_eq!(con.0.iter().filter(|l| *l == "demo_resume").count(), 2);
+    }
+
+    /// How the pretend CS2 below behaves, in milliseconds.
+    #[derive(Clone, Copy)]
+    struct Game {
+        /// From the first connection to the main menu.
+        menu: u64,
+        /// From `playdemo` to a loaded demo.
+        load: u64,
+        /// From a loaded demo to CS2's own jump to the start.
+        own_skip: u64,
+    }
+
+    /// A CS2 behind a real network console. It prints the lines CS2 prints,
+    /// in the order it prints them, and dies like CS2 when a demo command
+    /// comes before the demo's class table is there. Returns its address and
+    /// every command it got.
+    fn pretend_cs2(g: Game) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let seen = sent.clone();
+        std::thread::spawn(move || {
+            let (mut out, _) = listener.accept().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let input = out.try_clone().unwrap();
+            std::thread::spawn(move || {
+                for l in BufReader::new(input).lines().map_while(|l| l.ok()) {
+                    let _ = tx.send(l);
+                }
+            });
+            let ms = Duration::from_millis;
+            let start = Instant::now();
+            let (mut menu, mut loading) = (false, None::<Instant>);
+            let (mut loaded, mut skipped) = (None::<Instant>, false);
+            let mut tick = 0u32;
+            loop {
+                if !menu && start.elapsed() >= ms(g.menu) {
+                    menu = true;
+                    let _ = writeln!(out, "Host activate: Idle (levelload)");
+                }
+                if loading.is_some_and(|t| t.elapsed() >= ms(g.load)) {
+                    loading = None;
+                    loaded = Some(Instant::now());
+                    skipped = false;
+                    let _ = writeln!(out, "Host activate: Playing Demo (a.dem)");
+                    let _ = writeln!(
+                        out,
+                        "CNetworkGameClient::ProcessClassInfo: create on client true"
+                    );
+                }
+                if !skipped && loaded.is_some_and(|t| t.elapsed() >= ms(g.own_skip)) {
+                    skipped = true;
+                    tick = 0;
+                    let _ = writeln!(
+                        out,
+                        "Demo Skipping: skipping to demo tick 0 (game tick 4121)"
+                    );
+                    let _ = writeln!(out, "Missing file ''Demo Skipping finished at tick 0");
+                }
+                let Ok(line) = rx.recv_timeout(ms(20)) else {
+                    continue;
+                };
+                seen.lock().unwrap().push(line.clone());
+                let fatal = "FATAL ERROR: CopyNewEntity: invalid class index (221), out of range 0";
+                if line.starts_with("playdemo") {
+                    if !menu {
+                        seen.lock().unwrap().push("CRASH".into());
+                        let _ = writeln!(out, "{fatal}");
+                        return;
+                    }
+                    let _ = writeln!(out, "playing demo from 'a.dem'");
+                    loading = Some(Instant::now());
+                    loaded = None;
+                } else if line == "demo_info" && (loading.is_some() || loaded.is_some()) {
+                    // The file header, there from the first moment on.
+                    let _ = writeln!(out, "Demo contents for a.dem:");
+                    let _ = writeln!(out, "server_start_tick: 4121");
+                    let _ = writeln!(out, "playback_ticks: 160517");
+                } else if line == "demo_marktick" && loaded.is_some() {
+                    let _ = writeln!(out, "Marked tick {tick} in 'a.dem'");
+                } else if line == "demo_pause" || line.starts_with("demo_gototick") {
+                    if loaded.is_none() {
+                        seen.lock().unwrap().push("CRASH".into());
+                        let _ = writeln!(out, "{fatal}");
+                        return;
+                    }
+                    if let Some(t) = line.strip_prefix("demo_gototick ") {
+                        tick = t.parse().unwrap();
+                        let _ = writeln!(out, "Demo Skipping: skipping to demo tick {tick}");
+                        let _ = writeln!(out, "Demo Skipping finished at tick {tick}");
+                    }
+                }
+            }
+        });
+        (addr, sent)
+    }
+
+    fn short_plan() -> RecordingPlan {
+        use crate::detect::PovRole;
+        use crate::plan::{ClipPlan, PovRecording};
+        RecordingPlan {
+            demo: "a.dem".into(),
+            map: "de_mirage".into(),
+            tick_rate: 64.0,
+            load_console: vec!["playdemo \"a.dem\"".into()],
+            clips: vec![ClipPlan {
+                id: "01_r2_ann_500".into(),
+                rank: 1,
+                score: 91.0,
+                round: Some(2),
+                attacker: "ann".into(),
+                kinds: vec![],
+                title: "3K".into(),
+                summary: "ann: 3K".into(),
+                povs: vec![PovRecording {
+                    file: "01_r2_ann_500_ann.mp4".into(),
+                    role: PovRole::Killer,
+                    name: "ann".into(),
+                    steamid: 1,
+                    goto_tick: 5000,
+                    start_tick: 5064,
+                    end_tick: 5320,
+                    seconds: 0.1,
+                    console: vec![
+                        "demo_pause".into(),
+                        "demo_gototick 5000".into(),
+                        "spec_mode 2".into(),
+                        "spec_player \"ann\"".into(),
+                        "demo_resume".into(),
+                        "demo_pause".into(),
+                    ],
+                }],
+                ffmpeg_side_by_side: None,
+                ffmpeg_sequence: String::new(),
+            }],
+        }
+    }
+
+    /// Record `plans` one after another in the CS2 at `addr`.
+    fn record_in(addr: &str, plans: &[RecordingPlan]) -> Result<usize> {
+        let raw = tempfile::tempdir().unwrap();
+        let mut rec = FakeRecorder {
+            dir: raw.path().to_path_buf(),
+            log: Vec::new(),
+            n: 0,
+        };
+        let opts = RecordOptions {
+            load_wait_s: 1.0,
+            seek_wait_s: 0.0,
+            ranks: vec![],
+            real_time: true,
+            out_dir: None,
+            cancel: None,
+            setup: vec![],
+            cleanup: vec![],
+        };
+        let mut con = Netcon::connect(addr)?;
+        for p in plans {
+            run(p, &mut con, &mut rec, &opts, &mut |_| {})?;
+        }
+        Ok(rec.n)
+    }
+
+    #[test]
+    fn does_not_touch_the_demo_while_it_loads() {
+        let (addr, sent) = pretend_cs2(Game {
+            menu: 0,
+            load: 4000,
+            own_skip: 500,
+        });
+        let done = record_in(&addr, &[short_plan()]);
+        let sent = sent.lock().unwrap();
+        assert!(!sent.contains(&"CRASH".to_string()), "{sent:?}");
+        assert_eq!(done.unwrap(), 1);
+    }
+
+    #[test]
+    fn waits_again_when_the_next_demo_loads() {
+        let (addr, sent) = pretend_cs2(Game {
+            menu: 0,
+            load: 3000,
+            own_skip: 200,
+        });
+        let done = record_in(&addr, &[short_plan(), short_plan()]);
+        let sent = sent.lock().unwrap();
+        assert!(!sent.contains(&"CRASH".to_string()), "{sent:?}");
+        assert_eq!(done.unwrap(), 2);
+    }
+
+    #[test]
+    fn a_crash_ends_the_recording_with_what_cs2_said() {
+        // This CS2 gets the demo before its menu is there, which kills it.
+        let (addr, _) = pretend_cs2(Game {
+            menu: 60_000,
+            load: 0,
+            own_skip: 0,
+        });
+        let t = Instant::now();
+        let e = record_in(&addr, &[short_plan()]).unwrap_err().to_string();
+        assert!(e.contains("CS2 crashed (FATAL ERROR: CopyNewEntity"), "{e}");
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_fresh_cs2_gets_the_demo_after_its_menu() {
+        let (addr, sent) = pretend_cs2(Game {
+            menu: 1500,
+            load: 200,
+            own_skip: 200,
+        });
+        let mut con = Netcon::connect(&addr).unwrap();
+        crate::cs2::wait_for_menu(&mut con, &mut |_| {}).unwrap();
+        con.send("playdemo \"a.dem\"").unwrap();
+        assert!(wait_for_demo(&mut con, 0, 1.0, &mut |_| {}).unwrap());
+        assert!(!sent.lock().unwrap().contains(&"CRASH".to_string()));
+    }
+
+    #[test]
+    fn the_transcript_starts_with_what_cs2_said_before() {
+        let (addr, _) = pretend_cs2(Game {
+            menu: 0,
+            load: 0,
+            own_skip: 0,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cs2-console.log");
+        let mut con = Netcon::connect(&addr).unwrap();
+        crate::cs2::wait_for_menu(&mut con, &mut |_| {}).unwrap();
+        con.transcript_to(&path);
+        con.send("demo_resume").unwrap();
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert!(log.starts_with("< Host activate: Idle"), "{log}");
+        assert!(log.contains("> demo_resume"), "{log}");
     }
 
     /// The whole path with a fake CS2 console and a test pattern in place

@@ -33,7 +33,8 @@ pub struct CaptureSettings {
     pub encoder: Vec<String>,
     /// Seconds to let the recorder start before the demo plays.
     pub start_wait_s: f32,
-    /// Seconds CS2 gets to load the demo after `playdemo`.
+    /// Seconds CS2 gets to load the demo after `playdemo` when it does not say
+    /// over the console that the demo has loaded.
     pub load_wait_s: f32,
     /// Seconds CS2 gets after jumping to a tick, before recording.
     pub seek_wait_s: f32,
@@ -120,7 +121,7 @@ impl Default for CaptureSettings {
                 .map(String::from)
                 .to_vec(),
             start_wait_s: 0.7,
-            load_wait_s: 20.0,
+            load_wait_s: 60.0,
             seek_wait_s: 2.0,
             hud: Hud::default(),
         }
