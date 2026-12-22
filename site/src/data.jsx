@@ -224,10 +224,8 @@ export const faq = [
     a: (
       <>
         <p>
-          It is a young project. Reading demos and ranking moments is tested against a second, independent demo parser.
-          Recording has been tested with a stand in for the game, and the Steam download with recorded replies, so both
-          may still have bugs on a real PC. If something goes wrong on your PC,{" "}
-          <a href={`${REPO_URL}/issues`}>open an issue</a> with what you saw.
+          It is a young project. If something goes wrong on your PC, <a href={`${REPO_URL}/issues`}>open an issue</a>{" "}
+          with what you saw.
         </p>
         <p>The app updates itself from the releases page, so fixes reach you without a new download.</p>
       </>
