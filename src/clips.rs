@@ -70,16 +70,35 @@ fn video(path: PathBuf, kind: &'static str) -> Option<Video> {
     Some(Video { path, kind, bytes })
 }
 
+/// Whether `name` is a cut the editor saved (`<name>_trim.mp4`, `_trim2`...).
+pub fn is_cut(name: &str) -> bool {
+    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
+    stem.rsplit_once("_trim")
+        .is_some_and(|(_, n)| n.chars().all(|c| c.is_ascii_digit()))
+}
+
 fn clip_of(dir: &Path, c: &RecordedClip) -> Clip {
+    let mut videos: Vec<Video> = KINDS
+        .iter()
+        .filter_map(|(f, kind)| video(dir.join(c.output(*f)), kind))
+        .collect();
+    let mut cuts: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            is_video(p) && name.starts_with(&format!("{}_", c.id)) && is_cut(&name)
+        })
+        .collect();
+    cuts.sort();
+    videos.extend(cuts.into_iter().filter_map(|p| video(p, "Cut")));
     Clip {
         id: c.id.clone(),
         title: c.title.clone(),
         attacker: c.attacker.clone(),
         score: c.score,
-        videos: KINDS
-            .iter()
-            .filter_map(|(f, kind)| video(dir.join(c.output(*f)), kind))
-            .collect(),
+        videos,
         views: c
             .povs
             .iter()
@@ -105,7 +124,9 @@ pub fn read_folder(dir: &Path) -> Option<Folder> {
         .filter(|p| p.is_file() && is_video(p) && !known.contains(&p))
         .filter_map(|p| {
             let name = p.file_name()?.to_string_lossy().to_ascii_lowercase();
-            let kind = if name.starts_with("montage_vertical") {
+            let kind = if is_cut(&name) {
+                "Cut"
+            } else if name.starts_with("montage_vertical") {
                 "Montage, vertical"
             } else if name.starts_with("montage") {
                 "Montage"
@@ -332,6 +353,21 @@ mod tests {
         assert_eq!(f.other.len(), 1);
         assert_eq!(f.other[0].kind, "Montage");
         assert_eq!(f.video_count(), 4);
+    }
+
+    #[test]
+    fn cuts_belong_to_their_clip() {
+        assert!(is_cut("01_a_trim.mp4") && is_cut("01_a_vertical_trim3.mp4"));
+        assert!(!is_cut("01_a.mp4") && !is_cut("trimmer.mp4") && !is_cut("x_trimmed.mp4"));
+        let dir = folder_with_two_clips();
+        std::fs::write(dir.path().join("01_a_trim.mp4"), b"x").unwrap();
+        std::fs::write(dir.path().join("montage_trim.mp4"), b"x").unwrap();
+        let f = read_folder(dir.path()).unwrap();
+        let a = f.clips.iter().find(|c| c.id == "01_a").unwrap();
+        assert_eq!(a.videos.last().unwrap().kind, "Cut");
+        assert!(f.other.iter().any(|v| v.kind == "Cut"));
+        delete_clip(dir.path(), "01_a").unwrap();
+        assert!(!dir.path().join("01_a_trim.mp4").exists());
     }
 
     #[test]

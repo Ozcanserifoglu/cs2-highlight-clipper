@@ -35,6 +35,10 @@ pub struct ClipsView {
     done: Option<Receiver<(PathBuf, Option<Vec<u8>>)>>,
     doomed: Option<Doomed>,
     pub message: Option<(String, bool)>,
+    /// The clip open in the editor.
+    pub editing: Option<super::editor::Editor>,
+    /// ffmpeg and ffprobe, once looked for.
+    tools: Option<Option<tools::Tools>>,
 }
 
 impl ClipsView {
@@ -130,6 +134,26 @@ impl ClipsView {
         }
         self.start_thumbs(&ctx, app_dir, ffmpeg_setting);
         self.take_thumbs(&ctx);
+        if self.tools.is_none() {
+            self.tools = Some(tools::find(app_dir, ffmpeg_setting, None));
+        }
+
+        if let Some(ed) = &mut self.editing {
+            let mut action = super::editor::Action::None;
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::BG)
+                        .inner_margin(egui::Margin::same(16)),
+                )
+                .show(ui, |ui| action = ed.show(ui));
+            match action {
+                super::editor::Action::Close => self.editing = None,
+                super::editor::Action::Saved => self.refresh(root),
+                super::editor::Action::None => {}
+            }
+            return;
+        }
 
         egui::CentralPanel::default()
             .frame(
@@ -238,6 +262,7 @@ impl ClipsView {
                             }
                         });
                         ui.horizontal(|ui| {
+                            self.edit_button(ui, &c.videos);
                             let first = c.videos.first().map(|v| &v.path).or(c.views.first());
                             if let Some(p) = first {
                                 self.show_in_folder_button(ui, p);
@@ -269,6 +294,7 @@ impl ClipsView {
                         );
                         ui.horizontal(|ui| {
                             self.play_button(ui, v);
+                            self.edit_button(ui, std::slice::from_ref(v));
                             self.show_in_folder_button(ui, &v.path);
                             self.delete_button(ui, doomed.clone(), "Delete video");
                         });
@@ -276,6 +302,56 @@ impl ClipsView {
                 });
             });
             ui.add_space(6.0);
+        }
+    }
+
+    fn open_editor(&mut self, ctx: &egui::Context, v: &Video) {
+        let Some(t) = self.tools.clone().flatten() else {
+            return;
+        };
+        match super::editor::Editor::open(&t.ffmpeg, &t.ffprobe, &v.path, ctx) {
+            Ok(ed) => self.editing = Some(ed),
+            Err(e) => self.message = Some((format!("Could not open it: {e:#}"), true)),
+        }
+    }
+
+    /// "Watch and cut": opens the video, or asks which one when a clip has
+    /// several.
+    fn edit_button(&mut self, ui: &mut egui::Ui, videos: &[Video]) {
+        let ready = self.tools.as_ref().is_some_and(|t| t.is_some());
+        let label = format!("{}  Watch and cut", icon::SCISSORS);
+        if !ready {
+            ui.add_enabled(false, egui::Button::new(label))
+                .on_disabled_hover_text(
+                    "Needs ffmpeg: press Check recording setup on My matches once",
+                );
+            return;
+        }
+        match videos {
+            [] => {}
+            [v] => {
+                if ui
+                    .button(label)
+                    .on_hover_text("Watch it here and cut its start and end")
+                    .clicked()
+                {
+                    self.open_editor(ui.ctx(), v);
+                }
+            }
+            many => {
+                let mut pick = None;
+                ui.menu_button(label, |ui| {
+                    for v in many {
+                        if ui.button(v.kind).clicked() {
+                            pick = Some(v.clone());
+                            ui.close();
+                        }
+                    }
+                });
+                if let Some(v) = pick {
+                    self.open_editor(ui.ctx(), &v);
+                }
+            }
         }
     }
 

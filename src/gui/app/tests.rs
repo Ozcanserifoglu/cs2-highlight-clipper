@@ -358,20 +358,93 @@ fn clips_page_lists_and_deletes_clips() {
         std::fs::write(run.join(f), b"x").unwrap();
     }
     let mut h = harness(matches_app(home.path()));
-    h.run();
+    h.run_steps(6);
     h.get_by_label("My clips").click();
-    h.run();
+    h.run_steps(6);
     assert_eq!(h.state().view, View::Clips);
     h.get_by_label("2 videos");
     h.get_by_label("ann · 3K · peek");
     h.get_by_label_contains("Vertical");
     h.get_by_label_contains("Delete clip").click();
-    h.run();
+    h.run_steps(6);
     // Nothing is gone until the second press.
     assert!(run.join("01_r3_ann_900.mp4").exists());
     h.get_by_label("Delete").click();
-    h.run();
+    h.run_steps(6);
     assert!(!run.join("01_r3_ann_900.mp4").exists());
     assert!(!run.join("01_r3_ann_900_ann.mkv").exists());
     h.get_by_label("No clips yet");
+}
+
+#[test]
+fn editor_plays_and_saves_a_cut() {
+    let on_path = |n: &str| {
+        std::env::var_os("PATH").and_then(|p| {
+            std::env::split_paths(&p)
+                .map(|d| d.join(n))
+                .find(|p| p.is_file())
+        })
+    };
+    if on_path("ffmpeg").is_none() || on_path("ffprobe").is_none() {
+        eprintln!("skipping: no ffmpeg");
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let run = home.path().join("clips").join("match_2026-12-21_20-00");
+    std::fs::create_dir_all(&run).unwrap();
+    let video = run.join("montage.mp4");
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc2=s=640x360:d=3:r=30")
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&video)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut h = harness(matches_app(home.path()));
+    h.run();
+    h.get_by_label("My clips").click();
+    h.run();
+    h.get_by_label_contains("Watch and cut").click();
+    h.step();
+    assert!(h.state().clips.editing.is_some());
+    h.step();
+    h.get_by_label_contains("Back to my clips");
+    // The first frame arrives from ffmpeg in the background.
+    let wait = |h: &mut Harness<'static, ClipperApp>, done: &dyn Fn(&ClipperApp) -> bool| {
+        for _ in 0..200 {
+            if done(h.state()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            h.step();
+        }
+        panic!("timed out");
+    };
+    h.get_by_label_contains("Play").click();
+    h.step();
+    assert!(h.state().clips.editing.as_ref().unwrap().is_playing());
+    wait(&mut h, &|a| a.clips.editing.as_ref().unwrap().pos > 0.5);
+    h.get_by_label_contains("Pause").click();
+    h.step();
+    let ed = h.state_mut().clips.editing.as_mut().unwrap();
+    assert!(!ed.is_playing());
+    ed.cut_from = 1.0;
+    ed.cut_to = 2.0;
+    h.step();
+    h.get_by_label_contains("Save the cut").click();
+    h.step();
+    let cut = run.join("montage_trim.mp4");
+    wait(&mut h, &|_| cut.is_file());
+    wait(&mut h, &|a| {
+        a.clips
+            .folders
+            .iter()
+            .any(|f| f.other.iter().any(|v| v.kind == "Cut"))
+    });
+    h.get_by_label_contains("Back to my clips").click();
+    h.step();
+    assert!(h.state().clips.editing.is_none());
 }

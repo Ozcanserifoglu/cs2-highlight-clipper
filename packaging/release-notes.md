@@ -1,5 +1,7 @@
 CS Clipper, <https://csclipper.com>.
 
+New in 0.8.0: watch a clip and cut it without leaving the app. On My clips, **Watch and cut** opens the video with play, pause and a position bar. Mark the part to keep with **Start here** and **End here**, press **Save the cut**, and the kept part is saved as a new video next to the clip. The original is left alone.
+
 New in 0.7.0: **My clips** in the sidebar shows every video the app has made, grouped by recording, with a preview frame. Play a video in your usual player, show it in Explorer, or delete a clip. Each recording now gets its own folder, named after the demo and the time.
 
 New in 0.6.0: clips record the moment you picked. The app now waits until CS2 has loaded the demo and reached each moment before it records, where before a slow start or a long jump could leave a clip ending before the kill. Clips hide the HUD by default and keep the crosshair and kill feed; **On screen in clips** on My matches switches that. **Check for updates** sits under the version number, and **Open the videos folder** shows where the clips went. When Steam turns down the match history code, the app says whether Steam on this PC is signed in to another account.

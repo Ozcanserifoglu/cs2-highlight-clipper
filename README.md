@@ -85,6 +85,8 @@ Before each view the app asks CS2 which tick the demo is on (`demo_info`) and wa
 
 **My clips** in the sidebar lists every video the app has made, newest recording first, with a preview frame. Each recording run has its own folder named after the demo and the time (`match730_..._2026-12-21_22-54`). **Play** opens a video in your usual player, **Show in folder** selects it in Explorer, and **Delete clip** removes a moment's videos and raw views after a second press.
 
+**Watch and cut** opens a video inside the app; when a clip has several videos (full, vertical, cuts) it asks which. Play and pause with the button or the space bar, and drag the position or click the bar under it to jump. Set the part to keep with **Start here** and **End here** at the playhead, or type the times, then **Save the cut**: the kept part is saved as a new video next to the clip (`<name>_trim.mp4`) and shows up on My clips as a cut. The original stays as it is. The preview has no sound; the cut keeps any sound the video has.
+
 **On screen in clips** sets what CS2 draws over the game: **Kill feed only** (the default) hides the HUD and the X-ray outlines and keeps the crosshair and kill feed, **Nothing** hides those too, and **Full HUD** shows everything. The command line reads it from `hud = "kill_feed"`, `"hidden"` or `"full"` under `[capture]`.
 
 From the command line:
