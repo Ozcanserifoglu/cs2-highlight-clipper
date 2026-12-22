@@ -73,7 +73,7 @@ Set **Demo path on the PC that runs CS2** when you analyse a demo on one machine
 
 A demo holds positions, aim and shots, not pictures. To get a video, the app opens the demo in CS2, jumps to each moment, switches to the right player and records the screen while it plays. You do not have to watch, but CS2 has to stay on screen while it records.
 
-You do not set anything up in Steam. When you press **Record**, the app starts its own CS2 through Steam with `-insecure -netconport 2121` and closes it when the clips are done. `-insecure` turns VAC off for that session only; playing a demo does not need VAC, and the app never touches the game's memory or files. Nothing is added to your own launch options, so to play you start CS2 the normal way. Close CS2 before you press Record, because a second copy cannot start.
+You do not set anything up in Steam. When you press **Record**, the app starts its own CS2 through Steam with `-insecure -netconport 2121` and closes it when the clips are done. `-insecure` turns VAC off for that session only; playing a demo does not need VAC, and the app never touches the game's memory or files. Nothing is added to your own launch options, so to play you start CS2 the normal way. Close CS2 before you press Record. The app refuses to record while another CS2 is open, even one with a console port, because that copy may have VAC on.
 
 Keep CS2 in fullscreen windowed or windowed mode on your main monitor; the app records that monitor.
 

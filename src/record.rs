@@ -774,7 +774,9 @@ mod tests {
     }
 
     /// The whole path with a fake CS2 console and a test pattern in place
-    /// of the screen. Needs ffmpeg on PATH; skipped without it.
+    /// of the screen. Needs ffmpeg on PATH; skipped without it. Not on
+    /// Windows, where the app only records in a CS2 it opened.
+    #[cfg(not(windows))]
     #[test]
     fn record_and_finish_end_to_end() {
         use crate::detect::PovRole;

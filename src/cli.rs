@@ -111,8 +111,9 @@ enum Cmd {
     /// the app records the screen, then ffmpeg makes the finished videos.
     Record {
         plan: PathBuf,
-        /// CS2 network console address. When nothing answers there, the app
-        /// opens CS2 itself with -insecure -netconport and closes it after.
+        /// CS2 network console address. On Windows the app opens its own CS2
+        /// with -insecure on this port and closes it after; it refuses a CS2
+        /// that is already open.
         #[arg(long, default_value = "127.0.0.1:2121")]
         netcon: String,
         /// Print the console commands instead of sending them.

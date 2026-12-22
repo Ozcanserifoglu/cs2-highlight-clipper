@@ -5,7 +5,12 @@
 //! `-netconport` so it can send console commands. Nothing is added to the
 //! player's own launch options, and when the recording is done the app sends
 //! `quit`. To play, the player starts CS2 the normal way.
+//!
+//! On Windows the app never sends anything to a CS2 it did not open. A CS2
+//! that is already running may have VAC on, even when its console port is
+//! open, so recording waits until the player closes it.
 
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -117,30 +122,64 @@ pub struct Session {
 }
 
 impl Session {
-    /// Quit CS2 if the app opened it.
+    /// Quit CS2 if the app opened it, and wait until it is gone.
     pub fn close(mut self, log: &mut dyn FnMut(&str)) {
-        if self.launched {
-            log("Closing CS2");
-            let _ = self.con.send("quit");
+        if !self.launched {
+            return;
+        }
+        log("Closing CS2");
+        let _ = self.con.send("quit");
+        let start = Instant::now();
+        while is_running() {
+            if start.elapsed() > CLOSE_WAIT {
+                log("CS2 is still open in insecure mode. Close it before you play.");
+                return;
+            }
+            sleep(Duration::from_millis(500));
         }
     }
 }
 
-/// Connect to a CS2 that already listens at `addr`, or open one for the
-/// recording. Refuses when a CS2 without the console is open, since a second
-/// one cannot start.
+/// How long CS2 gets to close after `quit`.
+const CLOSE_WAIT: Duration = Duration::from_secs(30);
+
+/// Why the app must not open its own CS2 now, or `None` when it can.
+/// `running`: a CS2 is open on this PC. `answering`: something already
+/// listens on the console port.
+pub fn blocked(running: bool, answering: bool, port: u16) -> Option<String> {
+    if running {
+        Some(
+            "CS2 is open. Close it and press Record again: CS Clipper only records in a CS2 \
+             it opened itself, with VAC off, and closes it when the clips are done."
+                .into(),
+        )
+    } else if answering {
+        Some(format!(
+            "Another program is using port {port}. Close it, or set a different port under \
+             CS2 console, and press Record again."
+        ))
+    } else {
+        None
+    }
+}
+
+/// Open a CS2 for the recording and connect to its console. On Windows a CS2
+/// that is already open is refused, with or without the console port. Elsewhere
+/// the app cannot open CS2, so it uses the one listening at `addr`.
 pub fn connect_or_launch(addr: &str, wait: Duration, log: &mut dyn FnMut(&str)) -> Result<Session> {
-    if let Ok(con) = Netcon::connect(addr) {
+    // The app's own CS2 is always on this PC, whatever host is in the settings.
+    let local = format!("127.0.0.1:{}", port_of(addr));
+    let addr = if cfg!(windows) { local.as_str() } else { addr };
+    if cfg!(windows) {
+        let answering = TcpStream::connect(addr).is_ok();
+        if let Some(why) = blocked(is_running(), answering, port_of(addr)) {
+            bail!(why);
+        }
+    } else if let Ok(con) = Netcon::connect(addr) {
         return Ok(Session {
             con,
             launched: false,
         });
-    }
-    if is_running() {
-        bail!(
-            "CS2 is open. Close it and press Record again: CS Clipper opens its own CS2 for \
-             recording, with VAC off, and closes it when the clips are done."
-        );
     }
     let Some(steam) = steam_exe() else {
         if cfg!(windows) {
@@ -223,6 +262,26 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn refuses_a_cs2_the_app_did_not_open() {
+        // An open console port does not make a running CS2 safe to use.
+        for answering in [false, true] {
+            let why = blocked(true, answering, 2121).unwrap();
+            assert!(why.starts_with("CS2 is open"), "{why}");
+        }
+        assert!(blocked(false, true, 2222).unwrap().contains("port 2222"));
+        assert_eq!(blocked(false, false, 2121), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn never_uses_a_console_that_was_already_open() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        assert!(connect_or_launch(&addr, Duration::from_secs(1), &mut |_| {}).is_err());
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn uses_a_cs2_that_already_listens() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
