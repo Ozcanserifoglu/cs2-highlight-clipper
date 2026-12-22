@@ -25,7 +25,7 @@ CS Clipper is written in Rust and ships as one Windows program, `cs2clip.exe`. S
 | Recording plan (ticks, POVs, CS2 console commands, ffmpeg) | Works. The console commands have not been tried in the game |
 | Sending commands to CS2 (`-netconport`) | Written, not yet tried against today's CS2 |
 | Recording the screen (ffmpeg `ddagrab`, fetched on first use) | Works end to end with a test pattern in place of the screen and a fake CS2 console. Not yet run against the real game |
-| Finished videos with ffmpeg (full, side by side, vertical, captions, montage) | Works, tested with the real ffmpeg on generated video |
+| Finished videos with ffmpeg (full, side by side, vertical, captions, watermark, montage) | Works, tested with the real ffmpeg on generated video |
 | Your best across matches, usual level, montage plan | Works, tested on the public demo |
 | Downloading Valve demos | Written and tested with canned Steam replies. Not yet run against a real Steam client |
 | Updates from inside the app | Written and tested with canned GitHub replies. Needs the repository to be public |
@@ -87,7 +87,11 @@ The app sends the demo once CS2's main menu is up, and jumps to the first moment
 
 **Watch and cut** opens a video inside the app; when a clip has several videos (full, vertical, cuts) it asks which. Play and pause with the button or the space bar, and drag the position or click the bar under it to jump. Set the part to keep with **Start here** and **End here** at the playhead, or type the times, then **Save the cut**: the kept part is saved as a new video next to the clip (`<name>_trim.mp4`) and shows up on My clips as a cut. The original stays as it is. The preview has no sound; the cut keeps any sound the video has.
 
-**Add text** in the editor's Text panel writes a title or caption on the video. Type the words, pick a colour and a size (S to XL), and drag the words on the picture to place them, or use **Top**, **Middle** and **Bottom**. **Dark box** puts a dark band behind the letters. Each text shows from the playhead for 3 seconds; **From here** and **To here** change that, or type the times. **Save with text** saves the kept part with the text burned in as `<name>_edit.mp4`, listed on My clips as Edited. The text uses the app's heading font, Barlow Condensed, which has Turkish and other Latin letters.
+**Add text** in the editor's Text panel writes a title or caption on the video. Type the words, pick a colour, a font, what stands behind the letters (**Shadow**, **Outline**, **Box** or **Tag**) and a size (S to XL), and drag the words on the picture to place them, or use **Top**, **Middle** and **Bottom**. **Comes in** and **Leaves** set its animation and play it once over the picture when you pick one. Each text shows from the playhead for 3 seconds; **From here** and **To here** change that, or type the times. **Save with text** saves the kept part with the text burned in as `<name>_edit.mp4`, listed on My clips as Edited. The **Watermark** section under it puts a watermark on that copy. It starts switched off, since the clip may carry yours already.
+
+**Overlay** in the sidebar sets what every finished video carries, with a preview on a frame of your newest clip. See [The caption and the watermark](#the-caption-and-the-watermark).
+
+**Redo the videos** next to a recording on My clips makes its videos again from the raw views, with the overlay as it is set now. It replaces the ones there; your cuts and edits stay.
 
 **On screen in clips** sets what CS2 draws over the game: **Kill feed only** (the default) hides the HUD and the X-ray outlines and keeps the crosshair and kill feed, **Nothing** hides those too, and **Full HUD** shows the whole HUD. The demo playback bar, the frame rate and network numbers and the TrueView line are off in all three. The app asks CS2 for your own values first and puts them back when the clips are done. The command line reads it from `hud = "kill_feed"`, `"hidden"` or `"full"` under `[capture]`.
 
@@ -108,14 +112,42 @@ For each moment you get:
 | `<moment>_side_by_side.mp4` | Killer left, victim right, lined up by tick so both show the same instant |
 | `<moment>_vertical.mp4` | 1080x1920. Killer on top and victim below, or the killer's view over a blurred copy of itself when there is no victim |
 
-Each video carries a caption with the player, the moment and the score. Turn it off, pick other formats or another font under `[finish]` in `clipper.toml`:
+### The caption and the watermark
+
+Each video carries a caption with the player, the moment and the score. The **Overlay** page changes it:
+
+- Four looks. **Slice** puts the score and the name on slanted panels, **Punch** writes the moment in poster letters, **Bar** is a strip across the picture that fills as the clip plays, and **Clean** is words alone. **Off** leaves the caption out.
+- Colour, size and position. **Automatic** finds a free spot in each video: a corner of the game picture, over the views side by side, between them in the vertical cut. It finds the black bars of a 4:3 game and stays inside the picture.
+- How long it stays: the first 4 seconds, or the whole clip.
+- Eight animations (Fade, Slide, Wipe, Cut, Pop, Rise, Type, Glitch) at three speeds, or none.
+- A label when the video shows the victim's view.
+- A watermark: your text, your image or the CS Clipper logo, with its own position, size, opacity and animation. It can stand still, catch the light now and then, breathe, or change corners. It is off until you pick one, and it moves out of the caption's way.
+
+The app draws all of it itself, and ffmpeg lays it over the game, so the preview and the finished video match. The fonts are Barlow Condensed, Anton and Chakra Petch, which have Turkish letters; a name in another script takes those letters from a Windows font.
+
+For the command line, or to start from other defaults, the same settings go under `[finish]` in `clipper.toml`. What you pick on the Overlay page wins in the app.
 
 ```toml
 [finish]
 formats = ["sequence", "vertical"]
-caption = true
-font = "C:/Windows/Fonts/segoeuib.ttf"
+caption = true                      # false: no caption
+font = "C:/Windows/Fonts/segoeuib.ttf"  # instead of the app's fonts
 crf = 18
+
+[finish.overlay]
+look = "punch"          # slice, punch, bar, clean, off
+accent = [239, 122, 69]
+stay = "whole"          # intro, whole
+motion = "glitch"       # none, fade, slide, wipe, cut, pop, rise, type, glitch
+speed = "fast"          # slow, normal, fast
+score = false
+
+[finish.overlay.watermark]
+picture = "text"        # off, text, image, logo
+text = "@yourname"
+place = "top_right"
+opacity = 70            # percent
+idle = "shine"          # still, shine, breathe, corners
 ```
 
 The screen grab lives under `[capture]`: pick another monitor with `monitor = 1`, or set `input` to other ffmpeg input arguments (for example `["-f", "gdigrab", "-framerate", "60", "-i", "desktop"]` for an ffmpeg without `ddagrab`).

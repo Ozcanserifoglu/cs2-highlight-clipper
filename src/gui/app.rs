@@ -27,6 +27,8 @@ pub enum View {
     Matches,
     /// The videos the app has made.
     Clips,
+    /// How the caption and the watermark look on them.
+    Overlay,
 }
 
 /// Kinds with their own filter switch, in the order shown.
@@ -54,6 +56,7 @@ pub struct ClipperApp {
     pub updater: super::updater::Updater,
     pub matches: MatchesView,
     pub clips: super::clips::ClipsView,
+    pub overlay: super::overlay::OverlayView,
     /// Pick this player (SteamID64 or name) when the next demo opens.
     pub preferred_player: Option<String>,
     pub settings: Settings,
@@ -398,8 +401,19 @@ impl ClipperApp {
         if self.view == View::Clips {
             let root = self.matches.account.clips_dir(&self.matches.home);
             let home = self.matches.home.clone();
+            let settings = self.matches.account.recording_settings(&self.settings);
             self.clips
-                .show(ui, &root, &home, &self.settings.finish.ffmpeg);
+                .show(ui, &root, &home, &settings.finish, self.matches.rec_busy());
+            return;
+        }
+
+        if self.view == View::Overlay {
+            let root = self.matches.account.clips_dir(&self.matches.home);
+            let home = self.matches.home.clone();
+            let settings = self.matches.account.recording_settings(&self.settings);
+            if self.overlay.show(ui, &settings, &root, &home) {
+                self.matches.save_overlay(self.overlay.overlay.clone());
+            }
             return;
         }
 
@@ -477,11 +491,15 @@ impl ClipperApp {
             (View::Highlights, icon::FILM_STRIP, "Highlights"),
             (View::Matches, icon::CLOUD_ARROW_DOWN, "My matches"),
             (View::Clips, icon::VIDEO, "My clips"),
+            (View::Overlay, icon::TEXT_AA, "Overlay"),
         ] {
             if theme::nav_item(ui, glyph, label, self.view == view).clicked() {
                 if view == View::Clips {
                     // Pick up videos made since the page was last open.
                     self.clips.loaded_from = None;
+                }
+                if view == View::Overlay && self.view != view {
+                    self.overlay.refresh();
                 }
                 self.view = view;
             }
@@ -523,6 +541,13 @@ impl ClipperApp {
                     ui,
                     "My clips",
                     "The videos CS Clipper made, newest recording first",
+                );
+            }
+            View::Overlay => {
+                theme::header(
+                    ui,
+                    "Overlay",
+                    "The caption and the watermark on your videos",
                 );
             }
             View::Matches => {

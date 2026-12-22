@@ -469,7 +469,65 @@ fn editor_plays_and_saves_a_cut() {
             .iter()
             .any(|f| f.other.iter().any(|v| v.kind == "Edited"))
     });
+    // An animation for the text, and a watermark, on the next copy.
+    h.get_all_by_label("Glitch").next().unwrap().click();
+    h.step();
+    h.get_by_label("CS Clipper logo").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label("CS Clipper logo").click();
+    h.step();
+    let ed = h.state().clips.editing.as_ref().unwrap();
+    assert_eq!(ed.layers[0].enter, cs2_clipper::overlay::Motion::Glitch);
+    assert!(ed.mark.is_on());
+    h.get_by_label_contains("Save with text").click();
+    h.step();
+    let edit = run.join("montage_edit2.mp4");
+    wait(&mut h, &|_| edit.is_file());
+    wait(&mut h, &|a| {
+        a.clips
+            .folders
+            .iter()
+            .any(|f| f.other.iter().filter(|v| v.kind == "Edited").count() == 2)
+    });
     h.get_by_label_contains("Back to my clips").click();
     h.step();
     assert!(h.state().clips.editing.is_none());
+}
+
+#[test]
+fn overlay_page_keeps_what_is_picked() {
+    use cs2_clipper::fetch::account::Account;
+    use cs2_clipper::overlay::{CaptionLook, Motion, Picture};
+    let home = tempfile::tempdir().unwrap();
+    let mut h = harness(matches_app(home.path()));
+    h.run_steps(3);
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    assert_eq!(h.state().view, View::Overlay);
+    h.get_by_label("Overlay preview");
+    // Looking at the page changes nothing.
+    assert!(Account::load(home.path()).unwrap().overlay.is_none());
+    h.get_by_label("Punch").click();
+    h.run_steps(3);
+    h.get_by_label("Glitch").click();
+    h.run_steps(3);
+    h.get_by_label("Vertical").click();
+    h.run_steps(3);
+    h.get_by_label("Text").click();
+    h.run_steps(3);
+    let o = Account::load(home.path()).unwrap().overlay.unwrap();
+    assert_eq!(o.look, CaptionLook::Punch);
+    assert_eq!(o.motion, Motion::Glitch);
+    assert_eq!(o.watermark.picture, Picture::Text);
+    // Recordings use it.
+    let s = h.state().settings.clone();
+    let used = h.state().matches.account.recording_settings(&s);
+    assert_eq!(used.finish.overlay, o);
+    // One Off for the caption, one for the watermark.
+    h.get_all_by_label("Off").last().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label_contains("Put your name");
+    let o = &h.state().overlay.overlay;
+    assert_eq!(o.watermark.picture, Picture::Off);
+    assert_eq!(o.look, CaptionLook::Punch);
 }

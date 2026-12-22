@@ -1,7 +1,7 @@
 //! Turns the recorded POV files of a moment into finished videos with ffmpeg:
 //! the views one after another, killer and victim side by side, and a 9:16
 //! cut for TikTok, Shorts and Reels. Each can carry a caption with the
-//! player, the moment and its score.
+//! player, the moment and its score, and a watermark (see [`crate::overlay`]).
 //!
 //! The commands are built as argument lists, not shell strings, and run with
 //! the output folder as the working folder, so file names never need quoting.
@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::detect::PovRole;
+use crate::overlay::{self, Assets, CaptionLook, Overlay, looks, scene::Area, stream::Track};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,12 +43,14 @@ pub struct FinishSettings {
     pub formats: Vec<Format>,
     /// Write the player, the moment and the score on the video.
     pub caption: bool,
-    /// Font file for the caption. Empty: a bold system font.
+    /// Font file for the caption. Empty: the app's own fonts.
     pub font: String,
     /// x264 quality, lower is better and bigger. 18 looks like the source.
     pub crf: u32,
     pub ffmpeg: String,
     pub ffprobe: String,
+    /// How the caption looks and moves, and the watermark.
+    pub overlay: Overlay,
 }
 
 impl Default for FinishSettings {
@@ -59,6 +62,7 @@ impl Default for FinishSettings {
             crf: 18,
             ffmpeg: "ffmpeg".into(),
             ffprobe: "ffprobe".into(),
+            overlay: Overlay::default(),
         }
     }
 }
@@ -88,10 +92,6 @@ pub struct RecordedClip {
 }
 
 impl RecordedClip {
-    pub fn caption(&self) -> String {
-        format!("{}\n{}  ·  {:.0}", self.attacker, self.title, self.score)
-    }
-
     pub fn output(&self, f: Format) -> String {
         format!("{}{}.mp4", self.id, f.suffix())
     }
@@ -102,42 +102,8 @@ impl RecordedClip {
 pub struct Job {
     pub output: String,
     pub args: Vec<String>,
-    /// Caption text to write to `<output>.txt` before running.
-    pub caption: Option<String>,
-}
-
-/// Escape a value for an ffmpeg filter option and quote it.
-fn filter_value(s: &str) -> String {
-    let s = s.replace('\\', "/").replace('\'', "").replace(':', "\\:");
-    format!("'{s}'")
-}
-
-/// A bold font that exists on this PC, for captions.
-pub fn system_font() -> Option<PathBuf> {
-    [
-        r"C:\Windows\Fonts\arialbd.ttf",
-        r"C:\Windows\Fonts\segoeuib.ttf",
-        r"C:\Windows\Fonts\arial.ttf",
-        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-        "/Library/Fonts/Arial Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-    ]
-    .iter()
-    .map(PathBuf::from)
-    .find(|p| p.exists())
-}
-
-fn drawtext(font: &str, textfile: &str, vertical: bool, y: &str) -> String {
-    let size = if vertical { "w/18" } else { "h/24" };
-    format!(
-        "drawtext=fontfile={}:textfile={}:fontcolor=white:fontsize={size}:line_spacing=8:\
-         box=1:boxcolor=black@0.55:boxborderw=18:x=(w-text_w)/2:y={y}",
-        filter_value(font),
-        filter_value(textfile)
-    )
+    /// What is drawn over the picture, fed to ffmpeg while it runs.
+    pub overlay: Option<Track>,
 }
 
 const FIT_1080P: &str = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=60";
@@ -161,18 +127,12 @@ pub fn job(
     clip: &RecordedClip,
     fmt: Format,
     s: &FinishSettings,
-    font: Option<&str>,
+    overlay: Option<Track>,
 ) -> Option<Job> {
     if clip.povs.is_empty() || (fmt == Format::SideBySide && clip.povs.len() < 2) {
         return None;
     }
     let output = clip.output(fmt);
-    let textfile = format!("{output}.txt");
-    let cap = |vertical: bool, y: &str| {
-        font.filter(|_| s.caption)
-            .map(|f| format!(",{}", drawtext(f, &textfile, vertical, y)))
-            .unwrap_or_default()
-    };
     let mut args: Vec<String> = Vec::new();
     let inputs: Vec<&RecordedPov> = match fmt {
         Format::Sequence => clip.povs.iter().collect(),
@@ -205,16 +165,15 @@ pub fn job(
             if all_audio {
                 f = f.replacen("[cat]", "[cat][aout]", 1);
             }
-            f.push_str(&format!(";[cat]null{}[v]", cap(false, "h*0.05")));
+            f.push_str(";[cat]null[v]");
             (f, all_audio.then(|| "[aout]".to_string()))
         }
         Format::SideBySide => {
             let f = format!(
                 "[0:v]scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=60[a];\
                  [1:v]scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=60,{}[b];\
-                 [a][b]hstack=inputs=2:shortest=1,pad=1920:1080:0:270{}[v]",
-                line_up(offset_s(clip, 1)),
-                cap(false, "h*0.06")
+                 [a][b]hstack=inputs=2:shortest=1,pad=1920:1080:0:270[v]",
+                line_up(offset_s(clip, 1))
             );
             (f, inputs[0].has_audio.then(|| "0:a".to_string()))
         }
@@ -222,21 +181,26 @@ pub fn job(
             let half = "crop=min(iw\\,ih*9/8):ih,scale=1080:960,setsar=1,fps=60";
             let f = if inputs.len() >= 2 {
                 format!(
-                    "[0:v]{half}[a];[1:v]{half},{}[b];[a][b]vstack=inputs=2:shortest=1{}[v]",
-                    line_up(offset_s(clip, 1)),
-                    cap(true, "(h-text_h)/2")
+                    "[0:v]{half}[a];[1:v]{half},{}[b];[a][b]vstack=inputs=2:shortest=1[v]",
+                    line_up(offset_s(clip, 1))
                 )
             } else {
-                format!(
-                    "[0:v]split[bg0][fg0];\
-                     [bg0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=24:2[bg];\
-                     [fg0]scale=1080:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=60{}[v]",
-                    cap(true, "h*0.18")
-                )
+                "[0:v]split[bg0][fg0];\
+                 [bg0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=24:2[bg];\
+                 [fg0]scale=1080:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=60[v]"
+                    .to_string()
             };
             (f, inputs[0].has_audio.then(|| "0:a".to_string()))
         }
     };
+    // The overlay is the last input, so the views keep their numbers.
+    let mut filter = filter;
+    if let Some(t) = &overlay {
+        filter = filter.replace("[v]", "[game]");
+        filter.push(';');
+        filter.push_str(&t.filter("game", inputs.len(), "v"));
+        args.extend(t.input());
+    }
     args.extend([
         "-filter_complex".into(),
         filter,
@@ -270,11 +234,10 @@ pub fn job(
         .map(String::from),
     );
     args.push(output.clone());
-    let caption = (s.caption && font.is_some()).then(|| clip.caption());
     Some(Job {
         output,
         args,
-        caption,
+        overlay,
     })
 }
 
@@ -339,7 +302,7 @@ pub fn montage_job(
     Some(Job {
         output: output.to_string(),
         args,
-        caption: None,
+        overlay: None,
     })
 }
 
@@ -365,24 +328,17 @@ pub fn has_audio(s: &FinishSettings, file: &Path) -> bool {
 
 /// Run one job inside `dir`.
 pub fn run_job(job: &Job, dir: &Path, s: &FinishSettings) -> Result<PathBuf> {
-    if let Some(text) = &job.caption {
-        std::fs::write(dir.join(format!("{}.txt", job.output)), text)?;
-    }
-    let out = crate::tools::command(&s.ffmpeg)
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin"])
+    let mut cmd = crate::tools::command(&s.ffmpeg);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin"])
         .args(&job.args)
-        .current_dir(dir)
-        .output()
-        .with_context(|| {
-            format!(
-                "starting {}. Record once from the app to have it fetched, install ffmpeg \
+        .current_dir(dir);
+    let out = overlay::run_with(cmd, job.overlay.as_ref()).with_context(|| {
+        format!(
+            "starting {}. Record once from the app to have it fetched, install ffmpeg \
                  (https://ffmpeg.org/download.html), or set [finish] ffmpeg in clipper.toml",
-                s.ffmpeg
-            )
-        })?;
-    if job.caption.is_some() {
-        let _ = std::fs::remove_file(dir.join(format!("{}.txt", job.output)));
-    }
+            s.ffmpeg
+        )
+    })?;
     if !out.status.success() {
         bail!(
             "ffmpeg could not make {}: {}",
@@ -393,20 +349,226 @@ pub fn run_job(job: &Job, dir: &Path, s: &FinishSettings) -> Result<PathBuf> {
     Ok(dir.join(&job.output))
 }
 
+/// One view's file: its size, its length and the box the game fills in it.
+#[derive(Debug, Clone, Copy)]
+struct Source {
+    w: f32,
+    h: f32,
+    seconds: f32,
+    game: Area,
+}
+
+/// Find black bars at the sides or the top and bottom, as a 4:3 game leaves
+/// on a wide screen. `px` is gray frames of `w` by `h`; the result is the box
+/// between the bars, as shares of the frame.
+fn between_bars(px: &[u8], w: usize, h: usize) -> Area {
+    const BLACK: u8 = 12;
+    let full = Area::new(0.0, 0.0, 1.0, 1.0);
+    let frames: Vec<&[u8]> = px.chunks_exact(w * h).collect();
+    let col = |x: usize| frames.iter().all(|f| (0..h).all(|y| f[y * w + x] <= BLACK));
+    let row = |y: usize| {
+        frames
+            .iter()
+            .all(|f| f[y * w..(y + 1) * w].iter().all(|&p| p <= BLACK))
+    };
+    let l = (0..w).take_while(|&x| col(x)).count();
+    let r = (0..w).rev().take_while(|&x| col(x)).count();
+    let t = (0..h).take_while(|&y| row(y)).count();
+    let b = (0..h).rev().take_while(|&y| row(y)).count();
+    // Real bars come in pairs. Anything else is a dark picture.
+    let pair = |a: usize, b: usize, n: usize| a.abs_diff(b) <= 2 && a + b < n / 2;
+    let (l, r) = if pair(l, r, w) { (l, r) } else { (0, 0) };
+    let (t, b) = if pair(t, b, h) { (t, b) } else { (0, 0) };
+    if frames.is_empty() {
+        return full;
+    }
+    Area {
+        l: l as f32 / w as f32,
+        t: t as f32 / h as f32,
+        r: 1.0 - r as f32 / w as f32,
+        b: 1.0 - b as f32 / h as f32,
+    }
+}
+
+fn source(file: &Path, s: &FinishSettings) -> Result<Source> {
+    let info = crate::player::probe(Path::new(&s.ffprobe), file)?;
+    let (w, h) = (320, 180);
+    let px = crate::tools::command(&s.ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+        .arg(file)
+        .args(["-frames:v", "4", "-vf"])
+        .arg(format!("fps=1,scale={w}:{h},format=gray"))
+        .args(["-f", "rawvideo", "-"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    Ok(Source {
+        w: info.width as f32,
+        h: info.height as f32,
+        seconds: info.seconds,
+        game: between_bars(&px, w, h),
+    })
+}
+
+/// Where a view's picture ends up when it is scaled by `kx`, `ky` with its
+/// top left corner at `x`, `y`, cut off at `cell`.
+fn landed(v: &Source, (kx, ky): (f32, f32), (x, y): (f32, f32), cell: Area) -> Area {
+    Area {
+        l: (x + v.game.l * v.w * kx).max(cell.l),
+        t: (y + v.game.t * v.h * ky).max(cell.t),
+        r: (x + v.game.r * v.w * kx).min(cell.r),
+        b: (y + v.game.b * v.h * ky).min(cell.b),
+    }
+}
+
+/// The finished video as the overlay sees it: what [`job`]'s filters do to
+/// each view.
+fn stage(clip: &RecordedClip, fmt: Format, views: &[Source]) -> looks::Stage {
+    let (w, h) = match fmt {
+        Format::Vertical => (1080.0, 1920.0),
+        _ => (1920.0, 1080.0),
+    };
+    let fit = |v: &Source, cell: Area| {
+        let k = (cell.w() / v.w).min(cell.h() / v.h);
+        let at = (
+            cell.l + (cell.w() - v.w * k) / 2.0,
+            cell.t + (cell.h() - v.h * k) / 2.0,
+        );
+        landed(v, (k, k), at, cell)
+    };
+    let first = views.first().map_or(0.0, |v| v.seconds);
+    let mut from = 0.0;
+    let mut shown = Vec::new();
+    for (i, (v, p)) in views.iter().zip(&clip.povs).enumerate() {
+        let x = i as f32;
+        let (picture, to) = match fmt {
+            Format::Sequence => (fit(v, Area::new(0.0, 0.0, w, h)), from + v.seconds),
+            Format::SideBySide => (fit(v, Area::new(960.0 * x, 270.0, 960.0, 540.0)), first),
+            Format::Vertical if views.len() < 2 => (fit(v, Area::new(0.0, 0.0, w, h)), first),
+            Format::Vertical => {
+                let cell = Area::new(0.0, 960.0 * x, 1080.0, 960.0);
+                let crop = v.w.min(v.h * 9.0 / 8.0);
+                let k = (1080.0 / crop, 960.0 / v.h);
+                (
+                    landed(v, k, (-(v.w - crop) / 2.0 * k.0, cell.t), cell),
+                    first,
+                )
+            }
+        };
+        shown.push(looks::Shown {
+            name: p.name.clone(),
+            picture,
+            from,
+            to,
+        });
+        if fmt == Format::Sequence {
+            from = to;
+        }
+    }
+    looks::Stage {
+        format: fmt,
+        w,
+        h,
+        seconds: if fmt == Format::Sequence { from } else { first },
+        views: shown,
+    }
+}
+
+/// The overlay in the settings, with the older `caption = false` applied.
+fn wanted(s: &FinishSettings) -> Overlay {
+    let mut o = s.overlay.clone();
+    if !s.caption {
+        o.look = CaptionLook::Off;
+    }
+    o
+}
+
 /// Make every format in the settings for one clip. Returns the files made.
-pub fn finish_clip(clip: &RecordedClip, dir: &Path, s: &FinishSettings) -> Result<Vec<PathBuf>> {
-    let font = if s.font.is_empty() {
-        system_font().map(|p| p.to_string_lossy().into_owned())
+pub fn finish_clip(
+    clip: &RecordedClip,
+    dir: &Path,
+    s: &FinishSettings,
+    assets: &Assets,
+) -> Result<Vec<PathBuf>> {
+    let o = wanted(s);
+    let drawn = o.look != CaptionLook::Off || o.watermark.is_on();
+    let sources: Vec<Source> = if drawn {
+        clip.povs
+            .iter()
+            .map(|p| source(&dir.join(&p.file), s))
+            .collect::<Result<_>>()?
     } else {
-        Some(s.font.clone())
+        Vec::new()
+    };
+    let words = looks::Words {
+        player: clip.attacker.clone(),
+        title: clip.title.clone(),
+        score: clip.score,
     };
     let mut made = Vec::new();
     for &fmt in &s.formats {
-        if let Some(j) = job(clip, fmt, s, font.as_deref()) {
+        let track = drawn
+            .then(|| {
+                let n = if fmt == Format::Sequence {
+                    usize::MAX
+                } else {
+                    2
+                };
+                let st = stage(clip, fmt, &sources[..sources.len().min(n)]);
+                let seconds = st.seconds;
+                Track::new(looks::build(&st, &words, &o, assets), 60.0, 0.0, seconds)
+            })
+            .flatten();
+        if let Some(j) = job(clip, fmt, s, track) {
             made.push(run_job(&j, dir, s)?);
         }
     }
     Ok(made)
+}
+
+/// One frame of a clip as a finished video shows it, without the overlay:
+/// the backdrop for the Overlay page. `w` by `h` RGBA pixels, and what the
+/// overlay needs to know about the video.
+pub fn still(
+    clip: &RecordedClip,
+    dir: &Path,
+    fmt: Format,
+    s: &FinishSettings,
+    at: f32,
+    (w, h): (u32, u32),
+) -> Result<(Vec<u8>, looks::Stage)> {
+    let mut one = clip.clone();
+    one.povs.truncate(2);
+    let sources: Vec<Source> = one
+        .povs
+        .iter()
+        .map(|p| source(&dir.join(&p.file), s))
+        .collect::<Result<_>>()?;
+    let j = job(&one, fmt, s, None).context("this clip has only one view")?;
+    let filter = j
+        .args
+        .iter()
+        .position(|a| a == "-filter_complex")
+        .context("no filter")?;
+    let graph = format!("{};[v]scale={w}:{h}[small]", j.args[filter + 1]);
+    let out = crate::tools::command(&s.ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        .args(&j.args[..filter])
+        .args(["-filter_complex", &graph, "-map", "[small]", "-an"])
+        .args(["-ss", &format!("{at:.2}"), "-frames:v", "1"])
+        .args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .context("starting ffmpeg")?;
+    if out.stdout.len() != (w * h * 4) as usize {
+        bail!(
+            "ffmpeg made no picture: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok((out.stdout, stage(&one, fmt, &sources)))
 }
 
 /// What `cs2clip record` wrote to `recorded.json` in the output folder.
@@ -444,6 +606,7 @@ pub fn finish_all(
 ) -> Result<Vec<PathBuf>> {
     let mut rec = Recorded::load(dir)?;
     let mut made = Vec::new();
+    let assets = Assets::load(Path::new(&s.ffmpeg), &s.font, &wanted(s), log);
     for clip in &mut rec.clips {
         let missing: Vec<&str> = clip
             .povs
@@ -463,7 +626,7 @@ pub fn finish_all(
             p.has_audio = has_audio(s, &dir.join(&p.file));
         }
         log(&format!("finishing {}", clip.id));
-        made.extend(finish_clip(clip, dir, s)?);
+        made.extend(finish_clip(clip, dir, s, &assets)?);
     }
     if rec.montage {
         let mut order: Vec<&RecordedClip> = rec.clips.iter().collect();
@@ -554,40 +717,76 @@ mod tests {
     }
 
     #[test]
-    fn caption_only_with_a_font() {
+    fn finds_the_bars_beside_a_4_3_picture() {
+        let (w, h) = (320, 180);
+        let mut px = vec![0u8; w * h * 2];
+        for (i, p) in px.iter_mut().enumerate() {
+            let x = i % w;
+            if (40..280).contains(&x) {
+                *p = 120;
+            }
+        }
+        let a = between_bars(&px, w, h);
+        assert_eq!((a.l, a.t, a.r, a.b), (0.125, 0.0, 0.875, 1.0));
+        // One dark side is part of the picture.
+        for (i, p) in px.iter_mut().enumerate() {
+            if i % w >= 280 {
+                *p = 120;
+            }
+        }
+        assert_eq!(between_bars(&px, w, h), Area::new(0.0, 0.0, 1.0, 1.0));
+        assert_eq!(between_bars(&[], w, h), Area::new(0.0, 0.0, 1.0, 1.0));
+    }
+
+    fn sources(n: usize) -> Vec<Source> {
+        vec![
+            Source {
+                w: 1920.0,
+                h: 1080.0,
+                seconds: 8.0,
+                game: Area::new(0.125, 0.0, 0.75, 1.0),
+            };
+            n
+        ]
+    }
+
+    #[test]
+    fn the_overlay_knows_where_each_view_lands() {
+        let c = clip(2);
+        let st = stage(&c, Format::Sequence, &sources(2));
+        assert_eq!(st.seconds, 16.0);
+        assert_eq!(st.views[0].picture, Area::new(240.0, 0.0, 1440.0, 1080.0));
+        assert_eq!((st.views[1].from, st.views[1].to), (8.0, 16.0));
+        let st = stage(&c, Format::SideBySide, &sources(2));
+        assert_eq!(st.seconds, 8.0);
+        assert_eq!(st.views[1].picture, Area::new(1080.0, 270.0, 720.0, 540.0));
+        let st = stage(&c, Format::Vertical, &sources(2));
+        assert_eq!(st.views[1].picture, Area::new(0.0, 960.0, 1080.0, 960.0));
+    }
+
+    #[test]
+    fn the_overlay_goes_in_as_the_last_input() {
         let s = FinishSettings::default();
-        assert!(
-            job(&clip(1), Format::Vertical, &s, None)
-                .unwrap()
-                .caption
-                .is_none()
-        );
-        let j = job(
-            &clip(1),
-            Format::Vertical,
-            &s,
-            Some(r"C:\Windows\Fonts\arialbd.ttf"),
-        )
-        .unwrap();
-        assert_eq!(
-            j.caption.as_deref(),
-            Some("alice\n1v2 clutch · peek  ·  87")
-        );
-        let f = j.args.iter().find(|a| a.contains("drawtext")).unwrap();
-        assert!(
-            f.contains(r"fontfile='C\:/Windows/Fonts/arialbd.ttf'"),
-            "{f}"
-        );
+        let c = clip(2);
+        for fmt in [Format::Sequence, Format::SideBySide, Format::Vertical] {
+            let st = stage(&c, fmt, &sources(2));
+            let words = looks::Words {
+                player: "alice".into(),
+                title: c.title.clone(),
+                score: c.score,
+            };
+            let scene = looks::build(&st, &words, &s.overlay, &Assets::default());
+            let j = job(&c, fmt, &s, Track::new(scene, 60.0, 0.0, 8.0)).unwrap();
+            let all = j.args.join(" ");
+            assert!(all.contains("-i k.mp4 -i v.mp4 -f rawvideo"), "{all}");
+            assert!(all.contains("[game][2:v]overlay="), "{all}");
+            assert_eq!(all.matches("[v] ").count(), 2, "{all}");
+        }
         let off = FinishSettings {
             caption: false,
             ..Default::default()
         };
-        assert!(
-            job(&clip(1), Format::Vertical, &off, Some("x.ttf"))
-                .unwrap()
-                .caption
-                .is_none()
-        );
+        assert_eq!(wanted(&off).look, CaptionLook::Off);
     }
 
     fn ffmpeg_ok() -> bool {
@@ -656,21 +855,24 @@ mod tests {
             p.has_audio = has_audio(&s, &dir.path().join(&p.file));
             assert!(p.has_audio);
         }
-        let made = finish_clip(&c, dir.path(), &s).unwrap();
+        let made = finish_clip(&c, dir.path(), &s, &Assets::default()).unwrap();
         assert_eq!(made.len(), 3);
+        // The overlay adds nothing to the length: 3 s and 2 s.
+        for (f, want) in [("", 5.0), ("_side_by_side", 3.0), ("_vertical", 3.0)] {
+            let file = dir.path().join(format!("01_r3_alice_1200{f}.mp4"));
+            let info = crate::player::probe(Path::new("ffprobe"), &file).unwrap();
+            assert!((info.seconds - want).abs() < 0.04, "{f}: {info:?}");
+        }
         let seq = probe(dir.path(), "01_r3_alice_1200.mp4");
         assert!(seq.contains("1920,1080") && seq.contains("audio"), "{seq}");
         assert!(probe(dir.path(), "01_r3_alice_1200_side_by_side.mp4").contains("1920,1080"));
         assert!(probe(dir.path(), "01_r3_alice_1200_vertical.mp4").contains("1080,1920"));
-        // No caption files left behind.
-        assert!(!dir.path().join("01_r3_alice_1200.mp4.txt").exists());
-
         // A single view still gets a vertical cut.
         let one = RecordedClip {
             id: "solo".into(),
             ..clip(1)
         };
-        finish_clip(&one, dir.path(), &s).unwrap();
+        finish_clip(&one, dir.path(), &s, &Assets::default()).unwrap();
         assert!(probe(dir.path(), "solo_vertical.mp4").contains("1080,1920"));
 
         // Through recorded.json, as `cs2clip finish` does, with a montage.

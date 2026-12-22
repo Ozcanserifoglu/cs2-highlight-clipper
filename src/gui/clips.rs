@@ -9,6 +9,8 @@ use eframe::egui::{self, Align, Layout, RichText, ScrollArea};
 use egui_phosphor::regular as icon;
 
 use cs2_clipper::clips::{self, Folder, THUMB_H, THUMB_W, Video};
+use cs2_clipper::finish::{FinishSettings, finish_all};
+use cs2_clipper::overlay::Mark;
 use cs2_clipper::tools;
 
 use super::theme::{self, ACCENT, MUTED, RED};
@@ -39,6 +41,15 @@ pub struct ClipsView {
     pub editing: Option<super::editor::Editor>,
     /// ffmpeg and ffprobe, once looked for.
     tools: Option<Option<tools::Tools>>,
+    /// The folder whose videos are being made again.
+    redoing: Option<Redo>,
+    /// The watermark set on the Overlay page, for the editor to start with.
+    mark: Mark,
+}
+
+struct Redo {
+    dir: PathBuf,
+    done: Receiver<Result<usize, String>>,
 }
 
 impl ClipsView {
@@ -127,8 +138,18 @@ impl ClipsView {
     }
 
     /// Draw the page. `root` is the videos folder.
-    pub fn show(&mut self, ui: &mut egui::Ui, root: &Path, app_dir: &Path, ffmpeg_setting: &str) {
+    /// `recording` is true while new clips are being made.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        root: &Path,
+        app_dir: &Path,
+        finish: &FinishSettings,
+        recording: bool,
+    ) {
+        let ffmpeg_setting = &finish.ffmpeg;
         let ctx = ui.ctx().clone();
+        self.take_redone(root);
         if self.loaded_from.as_deref() != Some(root) {
             self.refresh(root);
         }
@@ -138,6 +159,7 @@ impl ClipsView {
             self.tools = Some(tools::find(app_dir, ffmpeg_setting, None));
         }
 
+        self.mark = finish.overlay.watermark.clone();
         if let Some(ed) = &mut self.editing {
             let mut action = super::editor::Action::None;
             egui::CentralPanel::default()
@@ -218,14 +240,90 @@ impl ClipsView {
                     .show(ui, |ui| {
                         let folders = self.folders.clone();
                         for f in &folders {
-                            self.folder(ui, f);
+                            self.folder(ui, f, finish, recording);
                             ui.add_space(14.0);
                         }
                     });
             });
     }
 
-    fn folder(&mut self, ui: &mut egui::Ui, f: &Folder) {
+    /// Make a folder's videos again from its raw views, with the overlay as
+    /// it is set now.
+    fn redo(&mut self, ctx: &egui::Context, dir: &Path, finish: &FinishSettings) {
+        let Some(t) = self.tools.clone().flatten() else {
+            return;
+        };
+        let (tx, rx) = channel();
+        let mut s = finish.clone();
+        s.ffmpeg = t.ffmpeg.to_string_lossy().into_owned();
+        s.ffprobe = t.ffprobe.to_string_lossy().into_owned();
+        let (folder, ctx) = (dir.to_path_buf(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = finish_all(&folder, &s, &mut |_| {});
+            let _ = tx.send(r.map(|v| v.len()).map_err(|e| format!("{e:#}")));
+            ctx.request_repaint();
+        });
+        self.message = None;
+        self.redoing = Some(Redo {
+            dir: dir.to_path_buf(),
+            done: rx,
+        });
+    }
+
+    fn take_redone(&mut self, root: &Path) {
+        let Some(r) = &self.redoing else { return };
+        let Ok(result) = r.done.try_recv() else {
+            return;
+        };
+        self.message = Some(match result {
+            Ok(n) => (format!("Made {n} videos again."), false),
+            Err(e) => (format!("Could not make them again: {e}"), true),
+        });
+        // Their preview frames are old now.
+        let dir = r.dir.clone();
+        self.thumbs.retain(|p, _| !p.starts_with(&dir));
+        self.redoing = None;
+        self.refresh(root);
+    }
+
+    fn redo_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        f: &Folder,
+        finish: &FinishSettings,
+        recording: bool,
+    ) {
+        if f.clips.iter().all(|c| c.views.is_empty()) {
+            return;
+        }
+        if self.redoing.as_ref().is_some_and(|r| r.dir == f.dir) {
+            ui.spinner();
+            ui.label(RichText::new("Making the videos again…").color(MUTED));
+            return;
+        }
+        let ready = self.tools.as_ref().is_some_and(|t| t.is_some());
+        let free = ready && !recording && self.redoing.is_none();
+        if ui
+            .add_enabled(
+                free,
+                egui::Button::new(format!("{}  Redo the videos", icon::ARROWS_CLOCKWISE)).small(),
+            )
+            .on_hover_text(
+                "Makes this recording's videos again with what is set on Overlay, in place of \
+                 the ones here. Your cuts and edits stay",
+            )
+            .on_disabled_hover_text(if ready {
+                "Wait until the other videos are done"
+            } else {
+                "Needs ffmpeg: press Check recording setup on My matches once"
+            })
+            .clicked()
+        {
+            self.redo(&ui.ctx().clone(), &f.dir, finish);
+        }
+    }
+
+    fn folder(&mut self, ui: &mut egui::Ui, f: &Folder, finish: &FinishSettings, recording: bool) {
         ui.horizontal(|ui| {
             ui.label(theme::head(&f.name, 20.0));
             ui.label(
@@ -237,6 +335,7 @@ impl ClipsView {
                 .small()
                 .color(MUTED),
             );
+            self.redo_button(ui, f, finish, recording);
         });
         ui.add_space(4.0);
         for c in &f.clips {
@@ -309,7 +408,7 @@ impl ClipsView {
         let Some(t) = self.tools.clone().flatten() else {
             return;
         };
-        match super::editor::Editor::open(&t.ffmpeg, &t.ffprobe, &v.path, ctx) {
+        match super::editor::Editor::open(&t.ffmpeg, &t.ffprobe, &v.path, &self.mark, ctx) {
             Ok(ed) => self.editing = Some(ed),
             Err(e) => self.message = Some((format!("Could not open it: {e:#}"), true)),
         }

@@ -105,6 +105,18 @@ pub struct Account {
     /// What CS2 draws over the clips (`kill_feed`, `hidden`, `full`).
     /// Empty: the `[capture]` setting.
     pub hud: String,
+    /// What was picked on the Overlay page. None: the `[finish.overlay]`
+    /// setting.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub overlay: Option<crate::overlay::Overlay>,
+}
+
+/// An overlay this version cannot read (written by a newer one, say) counts
+/// as none, so it never keeps the rest of the account from loading.
+fn lenient<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::overlay::Overlay>, D::Error> {
+    Ok(toml::Value::deserialize(d)?.try_into().ok())
 }
 
 impl fmt::Debug for Account {
@@ -122,6 +134,7 @@ impl fmt::Debug for Account {
             .field("auto_clips", &self.auto_clips)
             .field("install_hidden", &self.install_hidden)
             .field("hud", &self.hud)
+            .field("overlay", &self.overlay)
             .finish()
     }
 }
@@ -226,6 +239,10 @@ impl Account {
         if let Some(h) = crate::capture::Hud::from_key(&self.hud) {
             s.capture.hud = h;
         }
+        if let Some(o) = &self.overlay {
+            s.finish.overlay = o.clone();
+            s.finish.caption = true;
+        }
         s
     }
 
@@ -305,6 +322,36 @@ mod tests {
                 "account.toml must not be readable by others"
             );
         }
+    }
+
+    #[test]
+    fn keeps_the_overlay_and_survives_one_it_cannot_read() {
+        use crate::overlay::{CaptionLook, Motion, Overlay, Picture};
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = filled();
+        let mut o = Overlay {
+            look: CaptionLook::Punch,
+            motion: Motion::Glitch,
+            ..Default::default()
+        };
+        o.watermark.picture = Picture::Text;
+        o.watermark.text = "@özcan".into();
+        a.overlay = Some(o.clone());
+        a.save(dir.path()).unwrap();
+        let back = Account::load(dir.path()).unwrap();
+        assert_eq!(back, a);
+        let mut base = crate::config::Settings::default();
+        base.finish.caption = false;
+        let s = back.recording_settings(&base);
+        assert!(s.finish.caption);
+        assert_eq!(s.finish.overlay, o);
+
+        let path = Account::path(dir.path());
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("\"punch\"", "\"hologram\"")).unwrap();
+        let back = Account::load(dir.path()).unwrap();
+        assert_eq!(back.steamid, a.steamid);
+        assert!(back.overlay.is_none());
     }
 
     #[test]

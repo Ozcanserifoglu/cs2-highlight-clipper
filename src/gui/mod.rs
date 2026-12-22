@@ -6,6 +6,7 @@ mod app;
 mod clips;
 mod editor;
 mod matches;
+mod overlay;
 mod theme;
 mod updater;
 

@@ -1,5 +1,5 @@
-//! Watching a clip inside the app, cutting its start and end and writing
-//! text on it. Frames come from [`cs2_clipper::player::Decoder`]; the edit is
+//! Watching a clip inside the app, cutting its start and end, and putting
+//! text and a watermark on it. Frames come from [`cs2_clipper::player::Decoder`]; the edit is
 //! saved by [`cs2_clipper::overlay::export`] as a new file next to the clip,
 //! so the original stays as it was.
 
@@ -11,9 +11,11 @@ use std::time::Instant;
 use eframe::egui::{self, Align, Layout, RichText};
 use egui_phosphor::regular as icon;
 
-use cs2_clipper::overlay::{self, COLORS, TextLayer};
+use cs2_clipper::overlay::scene::{Area, Scene};
+use cs2_clipper::overlay::{self, Assets, Backing, Mark, Motion, Picture, TextLayer};
 use cs2_clipper::player::{self, Decoder, Event, Frame, Info, clock};
 
+use super::overlay::{fonts, mark_assets, mark_controls, motions, paint, speeds, swatches};
 use super::theme::{self, ACCENT, LINE, MUTED, RED};
 
 /// Largest preview the editor decodes.
@@ -56,6 +58,36 @@ pub struct Editor {
     pub selected: Option<usize>,
     /// The layer being dragged on the picture.
     dragging: Option<usize>,
+    /// Shows the selected text coming in, or leaving, while paused.
+    trying: Option<Trying>,
+    /// The watermark. Off to begin with: the app's own videos may carry it
+    /// already.
+    pub mark: Mark,
+    assets: Assets,
+    assets_for: String,
+    problem: Option<String>,
+    drawn: Drawn,
+}
+
+struct Trying {
+    started: Instant,
+    /// Seconds on the video where it begins and ends.
+    from: f32,
+    to: f32,
+}
+
+/// The overlay as last drawn over the picture, and what it was drawn from.
+#[derive(Default)]
+struct Drawn {
+    scene: Scene,
+    /// Each text's box on the preview, for the mouse.
+    boxes: Vec<Option<Area>>,
+    layers: Vec<TextLayer>,
+    mark: Option<Mark>,
+    cut: (f32, f32),
+    still: Option<usize>,
+    at: Option<f32>,
+    texture: Option<egui::TextureHandle>,
 }
 
 impl Editor {
@@ -63,6 +95,7 @@ impl Editor {
         ffmpeg: &Path,
         ffprobe: &Path,
         video: &Path,
+        mark: &Mark,
         ctx: &egui::Context,
     ) -> anyhow::Result<Editor> {
         let info = player::probe(ffprobe, video)?;
@@ -92,6 +125,15 @@ impl Editor {
             layers: Vec::new(),
             selected: None,
             dragging: None,
+            trying: None,
+            mark: Mark {
+                picture: Picture::Off,
+                ..mark.clone()
+            },
+            assets: Assets::default(),
+            assets_for: String::new(),
+            problem: None,
+            drawn: Drawn::default(),
         })
     }
 
@@ -108,6 +150,7 @@ impl Editor {
             self.cut_from
         };
         self.pos = from;
+        self.trying = None;
         self.buffer.clear();
         self.decoder.play(from);
         self.playing = Some(Playing {
@@ -206,11 +249,24 @@ impl Editor {
         let (ffmpeg, video) = (self.ffmpeg.clone(), self.video.clone());
         let (from, to) = (self.cut_from, self.cut_to);
         let layers = self.layers.clone();
-        let height = self.info.height;
+        let info = self.info;
+        let mark = self.mark.is_on().then(|| self.mark.clone());
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let r = overlay::export(&ffmpeg, &video, height, from, to, &layers)
-                .map_err(|e| format!("{e:#}"));
+            let assets = mark
+                .as_ref()
+                .map(|m| mark_assets(&ffmpeg, m).0)
+                .unwrap_or_default();
+            let edit = overlay::Edit {
+                input: &video,
+                info,
+                from,
+                to,
+                layers: &layers,
+                mark: mark.as_ref(),
+                assets: &assets,
+            };
+            let r = overlay::export(&ffmpeg, &edit).map_err(|e| format!("{e:#}"));
             let _ = tx.send(r);
             ctx.request_repaint();
         });
@@ -266,7 +322,11 @@ impl Editor {
                 egui::ScrollArea::vertical()
                     .id_salt("editor_text")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| self.text_panel(ui));
+                    .show(ui, |ui| {
+                        self.text_panel(ui);
+                        ui.add_space(16.0);
+                        mark_controls(ui, &mut self.mark, self.problem.as_deref());
+                    });
             });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -380,17 +440,23 @@ impl Editor {
             let whole = self.cut_from <= 0.01 && self.cut_to >= seconds - 0.01;
             let busy = self.saving.is_some();
             let text = self.layers.iter().any(|l| !l.text.trim().is_empty());
+            let mark = self.mark.is_on();
             let label = if text {
                 format!("{}  Save with text", icon::TEXT_T)
+            } else if mark {
+                format!("{}  Save with watermark", icon::STAMP)
             } else {
                 format!("{}  Save the cut", icon::SCISSORS)
             };
             if ui
-                .add_enabled((!whole || text) && !busy, theme::primary(label))
+                .add_enabled((!whole || text || mark) && !busy, theme::primary(label))
                 .on_hover_text(
-                    "Saves the kept part, with its text, as a new video next to this one",
+                    "Saves the kept part, with its text and watermark, as a new video next to \
+                     this one",
                 )
-                .on_disabled_hover_text("Move the start or the end, or add text, first")
+                .on_disabled_hover_text(
+                    "Move the start or the end, or add text or a watermark, first",
+                )
                 .clicked()
             {
                 self.save(ctx);
@@ -412,31 +478,106 @@ impl Editor {
         });
     }
 
-    /// Where a layer's text sits on the picture `rect`, and its laid out
-    /// words.
-    fn layout(
-        ui: &egui::Ui,
-        l: &TextLayer,
-        rect: egui::Rect,
-    ) -> (egui::Rect, std::sync::Arc<egui::Galley>) {
-        let font = egui::FontId::new(
-            (l.size * rect.height()).max(4.0),
-            egui::FontFamily::Name(theme::HEAD.into()),
-        );
-        let [r, g, b] = l.color;
-        let text = if l.text.trim().is_empty() {
-            "Your text"
+    /// The time to draw the overlay at: the playhead, or a moment further on
+    /// while an animation is tried out.
+    fn overlay_time(&mut self, ctx: &egui::Context) -> f32 {
+        if let Some(t) = &self.trying {
+            let now = t.from + t.started.elapsed().as_secs_f32();
+            if now < t.to {
+                ctx.request_repaint();
+                return now;
+            }
+            self.trying = None;
+        }
+        self.pos
+    }
+
+    /// Bring the drawn overlay up to date. The selected text stands still at
+    /// its place while paused, so it can be moved at any point of the video.
+    fn draw_overlay(&mut self, ctx: &egui::Context) {
+        let image = if self.mark.picture == Picture::Image {
+            self.mark.image.clone()
         } else {
-            l.text.trim()
+            String::new()
         };
-        let galley = ui.painter().layout(
-            text.to_string(),
-            font,
-            egui::Color32::from_rgb(r, g, b),
-            f32::INFINITY,
-        );
-        let centre = rect.min + egui::vec2(l.x * rect.width(), l.y * rect.height());
-        (egui::Rect::from_center_size(centre, galley.size()), galley)
+        if image != self.assets_for {
+            (self.assets, self.problem) = mark_assets(&self.ffmpeg, &self.mark);
+            self.assets_for = image;
+            self.drawn.mark = None;
+        }
+        let t = self.overlay_time(ctx);
+        let paused = !self.is_playing() && self.trying.is_none();
+        let still = self.selected.filter(|_| paused);
+        let mark = self.mark.is_on().then(|| self.mark.clone());
+        let cut = (self.cut_from, self.cut_to);
+        let (w, h) = (self.decoder.width, self.decoder.height);
+        let size = (w as f32, h as f32);
+        let d = &mut self.drawn;
+        let fresh = d.at.is_some()
+            && d.layers == self.layers
+            && d.mark == mark
+            && d.cut == cut
+            && d.still == still;
+        // The selected text shows fainter outside its time.
+        let faint = still.is_some_and(|i| self.layers.get(i).is_some_and(|l| !l.shows_at(t)));
+        let was_faint = d.scene.items.last().is_some_and(|i| i.opacity < 1.0);
+        if !fresh || (still.is_some() && faint != was_faint) {
+            d.boxes = self
+                .layers
+                .iter()
+                .map(|l| words_or_hint(l).item(size.0, size.1).map(|i| i.area))
+                .collect();
+            let moving: Vec<TextLayer> = self
+                .layers
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| still != Some(*i))
+                .map(|(_, l)| l.clone())
+                .collect();
+            d.scene = overlay::edit_scene(&moving, mark.as_ref(), &self.assets, size, cut);
+            if let Some(l) = still.and_then(|i| self.layers.get(i)) {
+                let empty = l.text.trim().is_empty();
+                let rest = TextLayer {
+                    enter: Motion::None,
+                    leave: Motion::None,
+                    from: f32::MIN,
+                    to: f32::MAX,
+                    ..words_or_hint(l)
+                };
+                if let Some(mut i) = rest.item(size.0, size.1) {
+                    i.opacity = if faint || empty { 0.4 } else { 1.0 };
+                    d.scene.items.push(i);
+                }
+            }
+            d.layers = self.layers.clone();
+            d.mark = mark;
+            d.cut = cut;
+            d.still = still;
+            d.at = None;
+        }
+        if !d.at.is_some_and(|b| d.scene.same(b, t)) {
+            paint(ctx, &d.scene, t, (w, h), &mut d.texture);
+        }
+        d.at = Some(t);
+    }
+
+    /// Play the selected text's way in or out over the paused picture.
+    fn try_motion(&mut self, i: usize, leaving: bool) {
+        let Some(l) = self.layers.get(i) else { return };
+        if self.is_playing() || l.text.trim().is_empty() {
+            return;
+        }
+        let long = l.to - l.from;
+        let (from, to) = if leaving {
+            (l.to - long.min(1.2), l.to + 0.4)
+        } else {
+            (l.from, l.from + long.min(1.8))
+        };
+        self.trying = Some(Trying {
+            started: Instant::now(),
+            from,
+            to,
+        });
     }
 
     fn picture(&mut self, ui: &mut egui::Ui, size: egui::Vec2) {
@@ -453,42 +594,29 @@ impl Editor {
                 ui.put(rect, egui::Spinner::new());
             }
         }
+        let ctx = ui.ctx().clone();
+        self.draw_overlay(&ctx);
+        if let Some(t) = &self.drawn.texture {
+            egui::Image::new((t.id(), size)).paint_at(ui, rect);
+        }
         let p = ui.painter_at(rect);
         let mut hit = None;
+        let k = rect.width() / self.decoder.width.max(1) as f32;
         for (i, l) in self.layers.iter().enumerate() {
             let selected = self.selected == Some(i);
             if !l.shows_at(self.pos) && !selected {
                 continue;
             }
-            let (area, galley) = Self::layout(ui, l, rect);
-            // Outside its time, or still empty, the text shows faded: an
-            // empty layer is not saved.
-            let faded = !l.shows_at(self.pos) || l.text.trim().is_empty();
-            if l.backdrop {
-                p.rect_filled(
-                    area.expand(rect.height() * 0.012),
-                    0,
-                    egui::Color32::from_black_alpha(140),
-                );
-            } else {
-                p.galley_with_override_text_color(
-                    area.min + egui::vec2(2.0, 2.0),
-                    galley.clone(),
-                    egui::Color32::from_black_alpha(180),
-                );
-            }
-            if faded {
-                p.galley_with_override_text_color(
-                    area.min,
-                    galley,
-                    egui::Color32::from_white_alpha(90),
-                );
-            } else {
-                p.galley(area.min, galley, egui::Color32::WHITE);
-            }
-            if selected {
+            let Some(a) = self.drawn.boxes.get(i).copied().flatten() else {
+                continue;
+            };
+            let area = egui::Rect::from_min_max(
+                rect.min + egui::vec2(a.l, a.t) * k,
+                rect.min + egui::vec2(a.r, a.b) * k,
+            );
+            if selected && !self.is_playing() && self.trying.is_none() {
                 p.rect_stroke(
-                    area.expand(4.0),
+                    area.expand(6.0),
                     4,
                     egui::Stroke::new(1.5, ACCENT),
                     egui::StrokeKind::Outside,
@@ -499,7 +627,7 @@ impl Editor {
             let at = ui
                 .input(|inp| inp.pointer.press_origin())
                 .or_else(|| resp.interact_pointer_pos());
-            if at.is_some_and(|at| area.expand(6.0).contains(at)) {
+            if at.is_some_and(|at| area.expand(8.0).contains(at)) {
                 hit = Some(i);
             }
         }
@@ -563,6 +691,7 @@ impl Editor {
         ui.add_space(6.0);
         let pos = self.pos;
         let mut remove = None;
+        let mut attempt = None;
         for i in 0..self.layers.len() {
             let selected = self.selected == Some(i);
             let frame = theme::card_frame(selected, false);
@@ -579,14 +708,16 @@ impl Editor {
                         )
                         .labelled_by(words.id);
                     let mut touched = field.has_focus() || field.changed();
-                    ui.horizontal(|ui| {
-                        for (name, c) in COLORS {
-                            if swatch(ui, name, c, l.color == c).clicked() {
-                                l.color = c;
+                    ui.horizontal(|ui| touched |= swatches(ui, &mut l.color));
+                    ui.horizontal(|ui| touched |= fonts(ui, &mut l.font));
+                    ui.horizontal_wrapped(|ui| {
+                        for b in Backing::ALL {
+                            let on = l.backing == b;
+                            if ui.add(egui::Button::selectable(on, b.label())).clicked() {
+                                l.backing = b;
                                 touched = true;
                             }
                         }
-                        touched |= ui.checkbox(&mut l.backdrop, "Dark box").changed();
                     });
                     ui.horizontal(|ui| {
                         for (name, size) in [("S", 0.05), ("M", 0.08), ("L", 0.12), ("XL", 0.18)] {
@@ -610,6 +741,19 @@ impl Editor {
                             }
                         }
                     });
+                    // The animations only on the text being worked on, to keep
+                    // the list short.
+                    if selected {
+                        let come = ui.push_id("enter", |ui| motions(ui, "Comes in", &mut l.enter));
+                        let go = ui.push_id("leave", |ui| motions(ui, "Leaves", &mut l.leave));
+                        let speed = speeds(ui, &mut l.speed);
+                        if come.inner || speed {
+                            attempt = Some((i, false));
+                        } else if go.inner {
+                            attempt = Some((i, true));
+                        }
+                        touched |= come.inner || go.inner || speed;
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Shows");
                         let to = l.to;
@@ -660,6 +804,9 @@ impl Editor {
             }
             ui.add_space(6.0);
         }
+        if let Some((i, leaving)) = attempt {
+            self.try_motion(i, leaving);
+        }
         if let Some(i) = remove {
             self.layers.remove(i);
             self.selected = None;
@@ -698,16 +845,11 @@ impl Editor {
     }
 }
 
-/// A round colour button, ringed when it is the current colour.
-fn swatch(ui: &mut egui::Ui, name: &str, c: [u8; 3], on: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
-    let [r, g, b] = c;
-    let p = ui.painter();
-    p.circle_filled(rect.center(), 8.0, egui::Color32::from_rgb(r, g, b));
-    p.circle_stroke(rect.center(), 8.0, egui::Stroke::new(1.0, LINE));
-    if on {
-        p.circle_stroke(rect.center(), 10.5, egui::Stroke::new(2.0, ACCENT));
+/// The text itself, or "Your text" while it is empty.
+fn words_or_hint(l: &TextLayer) -> TextLayer {
+    let mut l = l.clone();
+    if l.text.trim().is_empty() {
+        l.text = "Your text".into();
     }
-    resp.on_hover_text(name)
+    l
 }

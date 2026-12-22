@@ -346,6 +346,12 @@ impl MatchesView {
         }
     }
 
+    /// Keep what was picked on the Overlay page for the next recordings.
+    pub fn save_overlay(&mut self, o: cs2_clipper::overlay::Overlay) {
+        self.account.overlay = Some(o);
+        self.save_account();
+    }
+
     fn push_log(&mut self, line: String) {
         self.log.push_back(line);
         while self.log.len() > 6 {

@@ -13,6 +13,11 @@ path = "src/main.rs"
 [profile.release]
 debug = false
 
+# The overlay is drawn pixel by pixel; without this a debug build is too slow
+# to preview it.
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
 [dependencies]
 anyhow = "1.0.105"
 bzip2 = "0.6.1"
@@ -21,6 +26,7 @@ eframe = { version = "0.38.1", optional = true }
 egui-phosphor = { version = "0.15.0", optional = true }
 flate2 = "1.1.11"
 form_urlencoded = "1.2.3"
+harfrust = "0.15.0"
 rfd = { version = "0.18", optional = true }
 rpassword = "7.5.5"
 ruzstd = "0.9.1"
@@ -29,7 +35,9 @@ serde_json = "1.0.157"
 sha2 = "0.11.3"
 source2-demo = { version = "0.6.2", default-features = false, features = ["cs2"] }
 tempfile = "3.27.0"
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
 toml = "1.2.3"
+ttf-parser = "0.25.1"
 ureq = "3.3"
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 
