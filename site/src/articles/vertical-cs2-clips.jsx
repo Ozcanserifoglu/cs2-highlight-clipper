@@ -1,15 +1,10 @@
 import { Cmd, Ext, G, T } from "./parts.jsx";
 
-const Frame = ({ label, children }) => (
-  <svg viewBox="0 0 101 180" role="img" aria-label={label}>
-    {children}
-  </svg>
-);
-const Cross = ({ y }) => <path d={`M50.5 ${y - 9}v6m0 6v6m-9-9h6m6 0h6`} className="d-cross" />;
-const Label = ({ y, children }) => (
-  <text x="8" y={y} className="d-label">
-    {children}
-  </text>
+const Layout = ({ name, alt, children }) => (
+  <figure>
+    <img src={`/clips/layout-${name}.webp`} width="540" height="960" loading="lazy" decoding="async" alt={alt} />
+    <figcaption>{children}</figcaption>
+  </figure>
 );
 
 export default {
@@ -41,34 +36,15 @@ export default {
       body: (
         <>
           <div className="layouts">
-            <figure>
-              <Frame label="Centre crop: the middle of the picture fills the frame">
-                <rect width="101" height="180" rx="8" className="d-killer" />
-                <Cross y={90} />
-                <Label y={170}>Middle third</Label>
-              </Frame>
-              <figcaption>Crop</figcaption>
-            </figure>
-            <figure>
-              <Frame label="Two views stacked: killer on top, victim below">
-                <rect width="101" height="88" rx="8" className="d-killer" />
-                <rect y="92" width="101" height="88" rx="8" className="d-victim" />
-                <Cross y={44} />
-                <Cross y={136} />
-                <Label y={80}>Killer</Label>
-                <Label y={172}>Victim</Label>
-              </Frame>
-              <figcaption>Stack</figcaption>
-            </figure>
-            <figure>
-              <Frame label="Whole picture in the middle over a blurred copy">
-                <rect width="101" height="180" rx="8" className="d-victim" opacity=".55" />
-                <rect y="61" width="101" height="57" className="d-killer" />
-                <Cross y={89} />
-                <Label y={170}>Blurred copy</Label>
-              </Frame>
-              <figcaption>Blur</figcaption>
-            </figure>
+            <Layout name="crop" alt="The middle of a CS2 picture fills a tall frame, with the crosshair in the centre">
+              Crop
+            </Layout>
+            <Layout name="stack" alt="The killer's view on top and the victim's view below, at the same moment">
+              Stack
+            </Layout>
+            <Layout name="blur" alt="The whole CS2 picture across the middle, with a blurred copy above and below">
+              Blur
+            </Layout>
           </div>
           <p>
             Crop is the best default for one kill. You see the crosshair and the enemy, big. Stack is for duels you have

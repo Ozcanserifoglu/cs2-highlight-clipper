@@ -2,6 +2,7 @@
 // - writes one HTML file per page, with the text and the <head> already in it.
 //   Nothing on the site needs React in the browser, so the pages are plain
 //   HTML and the script that the dev server uses is left out
+// - adds the few lines that play the clips to the page that has them
 // - inlines the stylesheet, so nothing holds back the first paint
 // - preloads the headline font
 // - writes 404.html, which GitHub Pages serves with a real 404 status
@@ -11,6 +12,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { llmsText } from "./llms.js";
 import { shareImage } from "./share-image.js";
 import { INDEXNOW_KEY, siteUrl } from "./site-config.js";
+import { playClips } from "./src/clips.js";
 
 const dist = (p) => new URL(`./dist/${p}`, import.meta.url);
 const { pages } = await import(new URL("./dist-ssr/entry-server.js", import.meta.url));
@@ -36,6 +38,8 @@ if (!script) throw new Error("no script tag in dist/index.html");
 html = html.replace(script[0], "");
 rmSync(dist(script[1].slice(1)));
 
+const withClips = (body) => (body.includes("data-clip") ? `${body}<script>(${playClips})()</script>` : body);
+
 const list = pages(siteUrl);
 for (const p of list) {
   const file = p.path === "" || p.path.endsWith("/") ? `${p.path}index.html` : p.path;
@@ -44,7 +48,7 @@ for (const p of list) {
     dist(file),
     html
       .replace("<!--head-->", () => p.head + preload)
-      .replace("<!--app-->", () => p.body),
+      .replace("<!--app-->", () => withClips(p.body)),
   );
   if (p.og) await shareImage(p.og.text, dist(`og/${p.og.slug}.png`));
 }
@@ -65,6 +69,7 @@ function homeChanged() {
       ":(exclude)site/src/components/GuidesIndex.jsx",
       ":(exclude)site/src/components/NotFound.jsx",
       "site/screenshot",
+      "site/public/clips",
     ];
     return execFileSync("git", ["log", "-1", "--format=%cs", "--", ...paths], { cwd: root }).toString().trim();
   } catch {

@@ -1,11 +1,5 @@
 import { steps } from "../data.jsx";
-import { SideBySideClip, VerticalClip, WideClip } from "./ClipArt.jsx";
-
-const outputs = [
-  [WideClip, "Full clip, 1920x1080: your view, then each victim's"],
-  [SideBySideClip, "Side by side, lined up by tick so both halves show the same instant"],
-  [VerticalClip, "Vertical 9:16 with a caption"],
-];
+import Clips from "./Clips.jsx";
 
 export default function HowItWorks() {
   return (
@@ -20,14 +14,7 @@ export default function HowItWorks() {
             </li>
           ))}
         </ol>
-        <div className="outs">
-          {outputs.map(([Art, caption]) => (
-            <figure key={caption}>
-              <Art />
-              <figcaption>{caption}</figcaption>
-            </figure>
-          ))}
-        </div>
+        <Clips />
       </div>
     </section>
   );

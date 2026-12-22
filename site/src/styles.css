@@ -106,19 +106,20 @@ nav a:hover{color:var(--accent)}
 @media (max-width:900px){.steps{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:480px){.steps{grid-template-columns:minmax(0,1fr)}}
 
-/* outputs */
-.outs{display:grid;grid-template-columns:2fr 2fr 1fr;gap:18px;margin-top:28px;align-items:end}
+/* clips the app made, one for each format */
+.outs-head{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:14px 24px;margin-top:clamp(36px,5vw,60px)}
+.outs-head h3{font-size:clamp(23px,2.6vw,29px)}
+.outs-head p{margin:0;color:var(--soft)}
+.outs-head .btn[hidden]{display:none}
+.outs-head .btn{background:none;color:var(--ink);font:650 15px/1.2 system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;cursor:pointer}
+.outs{display:grid;grid-template-columns:minmax(0,1.74fr) minmax(0,1fr);gap:22px 18px;margin-top:22px}
 .outs figure{margin:0}
+.outs video{display:block;width:100%;height:auto;border-radius:12px;background:#000}
 .outs figcaption{font-size:14.5px;color:var(--soft);margin-top:8px}
-@media (max-width:700px){.outs{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.outs figure:first-child{grid-column:1/-1}}
-
-/* format diagrams */
-.d-killer{fill:color-mix(in srgb,var(--teal) 26%,var(--card))}
-.d-victim{fill:color-mix(in srgb,var(--accent) 22%,var(--card))}
-.d-cross{stroke:var(--ink);stroke-width:2;stroke-linecap:round;fill:none;opacity:.55}
-.d-label{fill:var(--ink);font:600 12px system-ui,sans-serif;opacity:.8}
-.d-cap{fill:var(--ink)}
-.d-cap-t{fill:var(--bg);font:700 10.5px var(--head)}
+/* The tall clip runs down beside the other two and ends level with them. */
+.out-vertical{grid-area:1/2/3/3;display:flex;flex-direction:column}
+.out-vertical video{flex:1 1 0;min-height:0;object-fit:cover}
+@media (max-width:700px){.outs{grid-template-columns:minmax(0,1fr)}.out-vertical{grid-area:auto;width:min(100%,340px);margin-inline:auto!important}.out-vertical video{flex:none}}
 
 /* table */
 .scroll{overflow-x:auto;margin-top:24px}
@@ -199,4 +200,5 @@ pre code{background:none;padding:0;font-size:14.5px;overflow-wrap:normal}
 .doc aside{margin-top:36px;border-top:1px solid var(--line);padding-top:26px}
 .layouts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:18px 0 22px}
 .layouts figure{margin:0}
+.layouts img{border-radius:8px}
 @media (max-width:560px){.layouts{gap:10px}.doc td code,.doc tbody th code{white-space:normal;overflow-wrap:break-word;font-size:13px}}
