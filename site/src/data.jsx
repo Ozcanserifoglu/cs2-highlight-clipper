@@ -57,7 +57,7 @@ export const steps = [
     title: "Get the demo",
     text: (
       <>
-        Connect Steam once and new Premier and matchmaking demos download on their own. FACEIT or any other{" "}
+        Connect Steam once and your Premier and Competitive matches are listed, ready to download. FACEIT or any other{" "}
         <code>.dem</code> file can be dropped on the window.
       </>
     ),
@@ -125,8 +125,8 @@ export const faq = [
           </li>
         </ol>
         <p>
-          The first check lists the last 8 Competitive and Premier matches Steam keeps for you. Press <b>Get demo</b> on
-          the ones you want; matches you play after that download on their own.
+          Then press <b>Check for new matches</b>. The app lists the last 8 Competitive and Premier matches Steam keeps for
+          you, and you download the ones you want.
         </p>
         <p>
           Steam has to be open on the same PC while the app fetches demos. For those few seconds Steam shows you as

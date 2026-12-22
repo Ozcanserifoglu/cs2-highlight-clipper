@@ -650,18 +650,22 @@ mod tests {
         assert_eq!(req.matchid, Some(m.match_id));
         assert_eq!(req.outcomeid, Some(m.outcome_id));
         assert_eq!(req.token, Some(u32::from(m.token)));
-        let replay = crate::fetch::gc::parse_match_list(&body).unwrap().unwrap();
+        let replay = crate::fetch::gc::parse_match_list(&body, 1)
+            .unwrap()
+            .unwrap();
         assert!(replay.url.unwrap().ends_with(".dem.bz2"));
     }
 
     #[test]
     fn says_hello_with_a_version_when_nothing_comes_back() {
+        // Made once: it holds the time.
+        let answer = match_list(5, None, 3);
         let mut gc = FakeGc {
-            answer: match_list(5, None, 3),
+            answer: answer.clone(),
             ..Default::default()
         };
         let (body, log) = ask(&mut gc, b"");
-        assert_eq!(body.unwrap(), match_list(5, None, 3));
+        assert_eq!(body.unwrap(), answer);
         assert_eq!(gc.hellos, 1);
         assert!(log.contains("hello with version 2000935"), "{log}");
         assert!(log.contains("got message 4004"), "{log}");

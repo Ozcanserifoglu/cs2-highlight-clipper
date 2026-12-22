@@ -23,10 +23,9 @@ pub enum Source {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
-    /// Played before the app started following the player's matches. Listed
-    /// only; the demo is downloaded when the player asks for it.
+    /// Known, and its demo is downloaded when the player asks for it.
     Listed,
-    /// Share code known, demo not downloaded yet. Tried again next time.
+    /// Asked for, but there is no demo yet.
     Waiting,
     /// Demo on disk, analysis failed or was skipped.
     Downloaded,
@@ -49,6 +48,26 @@ impl Status {
             Status::Failed => "failed",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Win,
+    Loss,
+    Draw,
+}
+
+/// How a Valve match went for the player, as Steam's reply has it. Whatever
+/// the reply does not hold stays `None`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Scoreboard {
+    /// Rounds won by the player's team and by the other one.
+    pub rounds: Option<(u32, u32)>,
+    pub outcome: Option<Outcome>,
+    /// The player's own kills, deaths and assists.
+    pub kda: Option<(u32, u32, u32)>,
 }
 
 /// What the analysis found, short enough to list.
@@ -115,6 +134,8 @@ pub struct Entry {
     /// app never makes clips of these by itself.
     #[serde(default)]
     pub earlier: bool,
+    #[serde(default)]
+    pub result: Option<Scoreboard>,
 }
 
 impl Entry {
@@ -133,6 +154,7 @@ impl Entry {
             summary: None,
             rendered_at: None,
             earlier: false,
+            result: None,
         }
     }
 

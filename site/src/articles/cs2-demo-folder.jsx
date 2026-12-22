@@ -157,12 +157,12 @@ playdemo mydemo`}</Cmd>
     },
     {
       id: "auto",
-      h: "Have them downloaded for you",
+      h: "Get them inside an app",
       body: (
         <>
           <p>
-            <a href="/">CS Clipper</a> gets your new Valve demos when you press Check for new matches, after you sign in
-            through Steam and paste your <G to="cs2-match-history-code">match history code</G>.
+            <a href="/">CS Clipper</a> lists your last 8 Valve matches when you press Check for new matches, and downloads
+            the demos you pick. You sign in through Steam once and paste your <G to="cs2-match-history-code">match history code</G>.
           </p>
           <p>
             FACEIT takes no new apps for its download API, so there you press Watch Demo yourself. With the watched

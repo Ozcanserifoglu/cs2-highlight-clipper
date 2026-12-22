@@ -8,7 +8,7 @@ It then turns them into videos. A demo is match data, not video, so the app open
 
 Everything runs on your own PC. Nothing is uploaded, there is no account to make and no limit on clips.
 
-It can also fetch the demos for you. Your last 8 Competitive and Premier matches are listed from Steam, each new one is downloaded as soon as Valve has it, and FACEIT demos are picked up from your Downloads folder once you press Watch Demo.
+It can also fetch the demos for you. Your last 8 Competitive and Premier matches are listed from Steam with their scores, you download the ones you want, and FACEIT demos are picked up from your Downloads folder once you press Watch Demo.
 
 CS Clipper is written in Rust and ships as one Windows program, `cs2clip.exe`. Started with no command it opens the desktop app; started with a command (`cs2clip analyze match.dem`) it works on the command line. It also keeps itself up to date from the Releases page.
 
@@ -27,7 +27,7 @@ CS Clipper is written in Rust and ships as one Windows program, `cs2clip.exe`. S
 | Recording the CS2 window (ffmpeg `gfxcapture`, fetched on first use) | Recording and sound work in the real game. Recording only the window is new and has not been tried there yet |
 | Finished videos with ffmpeg (full, side by side, vertical, captions, watermark, montage) | Works on recordings from the real game. The tests run the real ffmpeg on generated video |
 | Your best across matches, usual level, montage plan | Works, tested on the public demo |
-| Downloading Valve demos | Written and tested with canned Steam replies. In 0.10.0 the Game Coordinator did not answer a real Steam client; the new way of asking has not run against one yet |
+| Downloading Valve demos | In 0.11.0 a real Steam client answered and a demo started downloading (December 2026). Scores and maps are read the way real replies in CS Demo Manager's tests are laid out, and have not been compared with a live one yet |
 | Updates from inside the app | Written and tested with canned GitHub replies. The repository is public, so the app can see new releases |
 | FACEIT | FACEIT has closed its download API. The app watches your Downloads folder and imports each demo you download from the match room |
 
@@ -162,7 +162,7 @@ With `--manual`, `cs2clip record` does not record the screen. It prints when to 
 
 ## Clips while you are away
 
-Switch on **Make clips by itself while I'm away** in the Recording box. After 10 minutes without mouse or keyboard input, and only while CS2 is closed, the app makes clips of new matches: up to three moments per match that score 65 or more, in every format, joined into one video per match. Each match gets a folder of its own in the videos folder. As soon as you touch the PC it stops before the next view and closes CS2; the match is tried again the next time you are away. CS Clipper has to stay open for this. The numbers live under `[auto]` in `clipper.toml`.
+Switch on **Make clips by itself while I'm away** in the Recording box. After 10 minutes without mouse or keyboard input, and only while CS2 is closed, the app makes clips of new matches, whose demos then download by themselves after a check: up to three moments per match that score 65 or more, in every format, joined into one video per match. Each match gets a folder of its own in the videos folder. As soon as you touch the PC it stops before the next view and closes CS2; the match is tried again the next time you are away. CS Clipper has to stay open for this. The numbers live under `[auto]` in `clipper.toml`.
 
 ## Your best across matches
 
@@ -179,7 +179,7 @@ cs2clip record montage.json        # record it; montage.mp4 and montage_vertical
 
 ## Downloading your matches
 
-Valve keeps matchmaking and Premier demos for about a month. To have them downloaded for you, open **My matches** once:
+Valve keeps matchmaking and Premier demos for about a month. To get them in the app, open **My matches** once:
 
 1. Press **Sign in through Steam**. Steam's own sign in page opens in your browser, and the app learns your SteamID64 from it. It never sees your password. (`cs2clip account signin` does the same from the command line.)
 2. Paste your match history authentication code. Make it on Steam Support: pick Counter-Strike 2, then the match history option, and create the code. You can revoke it on the same page at any time.
@@ -188,9 +188,11 @@ That is all. The share code field (`CSGO-xxxxx-...`, on the same Steam Support p
 
 Release builds ask Steam through a small CS Clipper server that holds the Steam Web API key, so you need none of your own. The server passes your SteamID, match history code and last share code to Steam and keeps nothing; its code is in [relay/](relay/). If you build it yourself, `CS2CLIP_STEAM_RELAY` points it at another server.
 
-Then press **Check for new matches**, or run `cs2clip fetch`. The first check lists the matches Steam keeps for you, with map and date. That is the last 8 at most, and only those from the last 30 days. Only the newest one downloads by itself, and only when the share code field was empty; press **Get demo** on the others you want. A demo is a big file, so nothing older comes down unasked, and **Make clips by itself while I'm away** leaves those matches alone.
+Then press **Check for new matches**. The matches Steam keeps for you appear at once, with the map, the date, the score and your kills, deaths and assists. That is the last 8 at most, and only those from the last 30 days.
 
-From then on every match you play is new. For each new match, the app gets the share code from the Steam Web API, asks Valve's Game Coordinator for the demo link, downloads and unpacks the demo, and ranks its moments. The demos land in a `demos` folder next to `account.toml` unless you pick another one.
+A demo is a big file, so none comes down unasked. Press the download button on a match, and the app asks Valve's Game Coordinator for the demo link, downloads and unpacks the demo, and ranks its moments; the row shows how far it is. You can press several, they download one after the other. **Open** then shows your moments. The demos land in a `demos` folder next to `account.toml` unless you pick another one.
+
+With **Make clips by itself while I'm away** switched on, matches you played since the last check download without a press. Older ones never do. On the command line `cs2clip fetch` downloads every new match right away, and starts with your newest one.
 
 Steam has to be open and signed in on the same PC, because the Game Coordinator only answers a running Steam client. The app talks to it the way CS2 does, through Valve's Steamworks library, which is built into the program. For the few seconds that takes, Steam shows you as playing Counter-Strike 2. You do not give the app your Steam password, and it needs no second Steam account.
 
@@ -198,7 +200,7 @@ For matches further back than the last 8 there are two ways. Paste the share cod
 
 If Valve's Game Coordinator does not answer, close CS2 if it is open on your account, here or on another PC, and check again. The app writes each step to `steam/recent.log` and `steam/lookup.log` in its folder, without your SteamID or codes.
 
-A match played a few minutes ago may not have a demo link yet. It stays in the list as waiting and the next check tries again. After 31 days it shows as expired.
+A match played a few minutes ago may not have a demo link yet. It stays in the list with a note; press the download button again later. After 31 days it shows as expired.
 
 ### FACEIT and other sites
 

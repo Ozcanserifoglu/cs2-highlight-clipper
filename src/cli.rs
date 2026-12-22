@@ -685,10 +685,12 @@ fn steam_once(
         http: &http,
         gc,
         settings,
+        download: true,
         analyze,
         max_codes: max,
         pause: Duration::from_millis(1500),
         log: &mut log,
+        on: &mut |_| {},
     })
 }
 
@@ -736,10 +738,12 @@ fn watch(
                     http: &http,
                     gc: &gc,
                     settings,
+                    download: true,
                     analyze,
                     max_codes: 20,
                     pause: Duration::ZERO,
                     log: &mut log,
+                    on: &mut |_| {},
                 };
                 if let Err(e) = import_file(&mut ctx, &path) {
                     eprintln!("{}: {e:#}", path.display());
