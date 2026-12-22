@@ -379,3 +379,12 @@ src/update.rs     updates from GitHub Releases
 docs/             demo sources, other tools, screenshot
 packaging/        release notes for GitHub Releases
 ```
+
+## License
+
+CS Clipper is under the [MIT license](LICENSE). Two bundled parts are not, and keep their own terms:
+
+- The fonts Finlandica Headline and Sofia Sans Condensed are under the SIL Open Font License. The license texts are next to them: [Finlandica Headline](assets/fonts/FinlandicaHeadline-OFL.txt) and [Sofia Sans Condensed](assets/fonts/SofiaSansCondensed-OFL.txt). The website uses Finlandica Headline too.
+- `vendor/steam/steam_api64.dll` is Valve's Steamworks library. It is closed source, belongs to Valve and comes under the terms of the Steamworks SDK.
+
+The Rust libraries listed in `Cargo.toml` and ffmpeg, which the app downloads by itself, also have licenses of their own.
