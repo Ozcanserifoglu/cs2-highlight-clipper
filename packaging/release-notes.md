@@ -1,5 +1,7 @@
 CS Clipper, <https://csclipper.com>.
 
+New in 0.9.2: CS2 no longer crashes with "CopyNewEntity: invalid class index" when you press **Record**. The app jumped to your moment while CS2 was still loading the demo. It now waits until CS2 says the demo has loaded, and until each jump is done. If CS2 crashes for another reason or can't play a demo, the app stops and tells you why.
+
 New in 0.9.1: the app records only in a CS2 it opened itself, with VAC off. If CS2 is already open when you press **Record**, the app asks you to close it first. Before this version it could use an open CS2 that had a console port, without checking whether VAC was on. After the last clip it now waits for CS2 to close, and tells you if CS2 stays open.
 
 New in 0.9.0: write on your clips. In Watch and cut, **Add text** puts a title or caption on the video. Type it, pick a colour and a size, drag it where you want it and set when it shows. **Save with text** saves a new copy with the text burned in; the original stays as it is.

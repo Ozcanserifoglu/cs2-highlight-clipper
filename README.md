@@ -81,7 +81,7 @@ There is nothing to install. The first time you record, the app downloads ffmpeg
 
 Then open a demo, tick moments and press **Record**. Progress shows in the status bar. When the last view is done, the videos are in the folder set under **Videos go to** (by default `%APPDATA%\cs2clip\clips`); **Open the videos folder** shows it in Explorer.
 
-Before each view the app asks CS2 which tick the demo is on (`demo_info`) and waits until it gets there, so a slow first start of CS2 or a long jump through the demo does not cut a clip short. Everything sent to CS2 and printed back is kept in `cs2-console.log` in the videos folder.
+The app sends the demo once CS2's main menu is up, and jumps to the first moment only after CS2 says the demo has loaded. A jump during loading crashes CS2 with `CopyNewEntity: invalid class index`. Before each view it waits until CS2 reports the end of the jump, so a slow first start or a long jump does not cut a clip short. If CS2 does crash, the app stops and shows what CS2 said. Everything sent to CS2 and printed back is kept in `cs2-console.log` in the videos folder.
 
 **My clips** in the sidebar lists every video the app has made, newest recording first, with a preview frame. Each recording run has its own folder named after the demo and the time (`match730_..._2026-12-21_22-54`). **Play** opens a video in your usual player, **Show in folder** selects it in Explorer, and **Delete clip** removes a moment's videos and raw views after a second press.
 
@@ -304,7 +304,7 @@ CI (`.github/workflows/ci.yml`) runs rustfmt, clippy with warnings as errors and
 - Whether `spec_player` and `-netconport` still work in today's CS2.
 - A recording against the real game. The whole path is tested with a fake CS2 console and a test pattern in place of the screen. Whether `ddagrab` sees CS2 in every window mode is open.
 - Sound. Recordings are video only for now.
-- How long CS2 needs after `playdemo` (20 s) and after `demo_gototick` (2 s) before recording starts.
+- Whether 2 s after `demo_gototick` is enough for the picture to settle before recording starts.
 - How far the `spotted` flag lags behind real sight. The 120 ms floor is a guess from one demo.
 - The app on Windows and macOS. It builds on Windows in CI, but nobody has used it there.
 - The score weights, which have seen a single demo.
