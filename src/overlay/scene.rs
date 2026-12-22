@@ -11,7 +11,7 @@ use tiny_skia::{
 pub type Rgb = [u8; 3];
 
 /// The slice through the logo runs up and to the right at this angle.
-const SLICE_DEG: f32 = 24.0;
+pub(super) const SLICE_DEG: f32 = 24.0;
 
 /// How something comes on screen and leaves it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -438,10 +438,10 @@ pub struct Scene {
 
 /// Keep the side of a line where `a * x + b * y <= c`.
 #[derive(Clone, Copy)]
-struct Half {
-    a: f32,
-    b: f32,
-    c: f32,
+pub(super) struct Half {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
 }
 
 impl Half {
@@ -460,14 +460,14 @@ impl Half {
             }
         }
     }
-    fn below(y: f32) -> Half {
+    pub(super) fn below(y: f32) -> Half {
         Half {
             a: 0.0,
             b: -1.0,
             c: -y,
         }
     }
-    fn above(y: f32) -> Half {
+    pub(super) fn above(y: f32) -> Half {
         Half {
             a: 0.0,
             b: 1.0,
@@ -522,7 +522,7 @@ impl Canvas {
         self.pix.fill(Color::TRANSPARENT);
     }
 
-    fn put(&mut self, s: &Sprite, tf: Transform, alpha: f32, halves: &[Half]) {
+    pub(super) fn put(&mut self, s: &Sprite, tf: Transform, alpha: f32, halves: &[Half]) {
         let alpha = alpha.clamp(0.0, 1.0);
         if alpha < 0.004 {
             return;
@@ -570,7 +570,7 @@ impl Canvas {
             .fill_path(&path, &p, FillRule::Winding, to_canvas, None);
     }
 
-    fn fill(&mut self, poly: &[(f32, f32)], c: Rgb, alpha: f32) {
+    pub(super) fn fill(&mut self, poly: &[(f32, f32)], c: Rgb, alpha: f32) {
         if let Some(path) = polygon(poly) {
             self.pix.fill_path(
                 &path,
@@ -596,11 +596,11 @@ pub fn polygon(p: &[(f32, f32)]) -> Option<Path> {
     b.finish()
 }
 
-fn ease(p: f32) -> f32 {
+pub(super) fn ease(p: f32) -> f32 {
     1.0 - (1.0 - p.clamp(0.0, 1.0)).powi(3)
 }
 
-fn ease_hard(p: f32) -> f32 {
+pub(super) fn ease_hard(p: f32) -> f32 {
     if p >= 1.0 {
         1.0
     } else {
@@ -609,7 +609,7 @@ fn ease_hard(p: f32) -> f32 {
 }
 
 /// Goes past 1 and comes back.
-fn ease_back(p: f32) -> f32 {
+pub(super) fn ease_back(p: f32) -> f32 {
     let q = p.clamp(0.0, 1.0) - 1.0;
     1.0 + 2.4 * q.powi(3) + 1.4 * q.powi(2)
 }
@@ -1027,7 +1027,7 @@ struct Turn {
 
 const COUNT_SECS: f32 = 0.9;
 
-fn progress(age: f32, length: f32) -> f32 {
+pub(super) fn progress(age: f32, length: f32) -> f32 {
     if length <= 0.0 {
         return if age >= 0.0 { 1.0 } else { 0.0 };
     }

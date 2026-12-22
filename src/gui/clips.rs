@@ -247,8 +247,8 @@ impl ClipsView {
             });
     }
 
-    /// Make a folder's videos again from its raw views, with the overlay as
-    /// it is set now.
+    /// Make a folder's videos again from its raw views, with the overlay and
+    /// the cutting as they are set now.
     fn redo(&mut self, ctx: &egui::Context, dir: &Path, finish: &FinishSettings) {
         let Some(t) = self.tools.clone().flatten() else {
             return;
@@ -309,8 +309,9 @@ impl ClipsView {
                 egui::Button::new(format!("{}  Redo the videos", icon::ARROWS_CLOCKWISE)).small(),
             )
             .on_hover_text(
-                "Makes this recording's videos again with what is set on Overlay, in place of \
-                 the ones here. Your cuts and edits stay",
+                "Makes this recording's videos again with what is set now, in place of the ones \
+                 here: the look and the outro on Overlay, and whether quiet time is cut on \
+                 My matches. Your cuts and edits stay",
             )
             .on_disabled_hover_text(if ready {
                 "Wait until the other videos are done"

@@ -91,9 +91,11 @@ A view in the last round stops 3 s before the demo runs out, because CS2 can end
 
 **Add text** in the editor's Text panel writes a title or caption on the video. Type the words, pick a colour, a font, what stands behind the letters (**Shadow**, **Outline**, **Box** or **Tag**) and a size (S to XL), and drag the words on the picture to place them, or use **Top**, **Middle** and **Bottom**. **Comes in** and **Leaves** set its animation and play it once over the picture when you pick one. Each text shows from the playhead for 3 seconds; **From here** and **To here** change that, or type the times. **Save with text** saves the kept part with the text burned in as `<name>_edit.mp4`, listed on My clips as Edited. The **Watermark** section under it puts a watermark on that copy. It starts switched off, since the clip may carry yours already.
 
-**Overlay** in the sidebar sets what every finished video carries, with a preview on a frame of your newest clip. See [The caption and the watermark](#the-caption-and-the-watermark).
+**Overlay** in the sidebar sets what every finished video carries, with a preview on a frame of your newest clip. See [The caption, the watermark and the outro](#the-caption-the-watermark-and-the-outro).
 
-**Redo the videos** next to a recording on My clips makes its videos again from the raw views, with the overlay as it is set now. It replaces the ones there; your cuts and edits stay.
+**Cut the quiet time between kills** is on. A clutch can last 45 seconds with ten seconds of action in it, so the videos keep the 4 seconds before each kill and the 2 seconds after it, a little more at the start and the end, and leave out the rest. A gap shorter than 2 seconds stays in. If the clutch ends in another way than your last kill, with a defuse for example, that moment stays in as well. Turn it off in the Recording box to get the whole recording. On the command line it is `cut = false` under `[finish]`.
+
+**Redo the videos** next to a recording on My clips makes its videos again from the raw views, with the settings as they are now. The raw views always hold the whole recording, so this also turns an older clip from cut to whole and back. It replaces the videos there; your cuts and edits stay. A recording made before version 0.13 can be cut as long as its demo and the `<name>.moments.json` next to it are still on this PC.
 
 **On screen in clips** sets what CS2 draws over the game: **Kill feed only** (the default) hides the HUD and the X-ray outlines and keeps the crosshair and kill feed, **Nothing** hides those too, and **Full HUD** shows the whole HUD. The demo playback bar, the frame rate and network numbers and the TrueView line are off in all three. The app asks CS2 for your own values first and puts them back when the clips are done. The command line reads it from `hud = "kill_feed"`, `"hidden"` or `"full"` under `[capture]`.
 
@@ -111,10 +113,10 @@ For each moment you get:
 | File | What it is |
 |---|---|
 | `<moment>.mp4` | 1920x1080, the killer's view and then each victim's |
-| `<moment>_side_by_side.mp4` | Killer left, victim right, lined up by tick so both show the same instant |
+| `<moment>_side_by_side.mp4` | Killer left, victim right, lined up by tick so both show the same instant. With several kills the right side changes to the next victim; for a kill without a victim's view the killer gets the whole picture |
 | `<moment>_vertical.mp4` | 1080x1920. Killer on top and victim below, or the killer's view over a blurred copy of itself when there is no victim |
 
-### The caption and the watermark
+### The caption, the watermark and the outro
 
 Each video carries a caption with the player, the moment and the score. The **Overlay** page changes it:
 
@@ -125,6 +127,8 @@ Each video carries a caption with the player, the moment and the score. The **Ov
 - A label when the video shows the victim's view.
 - A watermark: your text, your image or the CS Clipper logo, with its own position, size, opacity and animation. It can stand still, catch the light now and then, breathe, or change corners. It is off until you pick one, and it moves out of the caption's way.
 
+Each video ends with an outro of about two seconds. Two dark panels close over the last half second of the game while the sound fades out, and the CS Clipper logo comes together on them. A montage gets one, at its end. Switch it off under **Outro** on the same page.
+
 The app draws all of it itself, and ffmpeg lays it over the game, so the preview and the finished video match. The fonts are Finlandica Headline and Sofia Sans Condensed, which have Turkish and Cyrillic letters; a name in another script takes those letters from a Windows font.
 
 For the command line, or to start from other defaults, the same settings go under `[finish]` in `clipper.toml`. What you pick on the Overlay page wins in the app.
@@ -133,6 +137,7 @@ For the command line, or to start from other defaults, the same settings go unde
 [finish]
 formats = ["sequence", "vertical"]
 caption = true                      # false: no caption
+cut = true                          # false: keep the quiet time between kills
 font = "C:/Windows/Fonts/segoeuib.ttf"  # instead of the app's fonts
 crf = 18
 
@@ -143,6 +148,7 @@ stay = "whole"          # intro, whole
 motion = "glitch"       # none, fade, slide, wipe, cut, pop, rise, type, glitch
 speed = "fast"          # slow, normal, fast
 score = false
+outro = true            # false: end with the game
 
 [finish.overlay.watermark]
 picture = "text"        # off, text, image, logo
@@ -154,7 +160,7 @@ idle = "shine"          # still, shine, breathe, corners
 
 Only the CS2 window is recorded, so Windows notifications and programs in front of the game stay out of the clip. If Windows does not hand over that window, which can happen in exclusive fullscreen, the app records the whole screen and says so. Set CS2 to fullscreen windowed if you see that message.
 
-Steam draws friends' messages into the game's own picture, so the app closes the Steam overlay of the CS2 it opened. The overlay is a separate program and comes back the next time you start CS2. Frame rate counters from AMD, NVIDIA or MSI Afterburner can also be drawn into the game, and the app can't remove those. Turn the counter off while you record; AMD's shortcut is Ctrl+Shift+O.
+Steam draws friends' messages into the game's own picture, so the app keeps the Steam overlay of the CS2 it opened closed while it records. The overlay is a separate program. Steam starts it again a few seconds after it closes, and the app then closes it again, until the last view is recorded. Frame rate counters from AMD, NVIDIA or MSI Afterburner can also be drawn into the game, and the app can't remove those. Turn the counter off while you record; AMD's shortcut is Ctrl+Shift+O.
 
 The capture settings live under `[capture]`. `window = false` records the whole screen, `monitor = 1` picks another monitor for that, and `input` can be set to other ffmpeg input arguments (for example `["-f", "gdigrab", "-framerate", "60", "-i", "desktop"]` for an ffmpeg without `ddagrab`).
 
@@ -304,7 +310,7 @@ Some Valve demos have no event for the end of a round. The app then reads the en
 
 ## The victim's view
 
-Every moment is recorded from the killer's eyes. The victim's eyes are added only for good shots: a kill with a score of 70 or more (`victim_pov_min_score`), or one tagged `one-tap`, `flick` or `noscope` (`victim_pov_tags`). At most three victims per moment get one (`max_victim_povs`), and each victim clip covers only their own fight, from just before it to a second after they die. A spray that finishes someone off gets no victim view.
+Every moment is recorded from the killer's eyes. The victim's eyes are added only for good shots: a kill with a score of 70 or more (`victim_pov_min_score`), or one tagged `one-tap`, `flick` or `noscope` (`victim_pov_tags`). At most three victims per moment get one (`max_victim_povs`), and each victim clip covers only their own fight, from just before it to a second after they die. A spray that finishes someone off gets no victim view, unless it comes more than 6 seconds before or after every good shot in the clip. That part of the video would have nobody beside the killer.
 
 ## Settings
 

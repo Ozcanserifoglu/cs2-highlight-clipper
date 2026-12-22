@@ -32,7 +32,7 @@ pub struct Words {
     pub score: f32,
 }
 
-/// One recorded view as it appears in the video.
+/// One recorded view as it appears in the video, for as long as it does.
 #[derive(Debug, Clone)]
 pub struct Shown {
     pub name: String,
@@ -75,6 +75,9 @@ impl Stage {
     /// that does not take all day.
     pub fn shortened(&self, max: f32) -> Stage {
         let mut s = self.clone();
+        if s.format != Format::Sequence {
+            s.views.truncate(2);
+        }
         let mut from = 0.0;
         for v in &mut s.views {
             let len = (v.to - v.from).min(max);
@@ -580,7 +583,8 @@ fn caption(scene: &mut Scene, stage: &Stage, w: &Words, o: &Overlay, assets: &As
     let accent = o.accent;
     let second = if accent == TEAL { ORANGE } else { TEAL };
     let vertical = stage.format == Format::Vertical;
-    let split = vertical && stage.views.len() > 1;
+    // Whether two views share the picture from the start.
+    let split = vertical && stage.views.get(1).is_some_and(|v| v.from <= 0.0);
     let beside = stage.format == Format::SideBySide;
     let area = safe(stage);
     // Words have to be larger on a phone, and smaller over the two views.
@@ -685,7 +689,7 @@ fn caption(scene: &mut Scene, stage: &Stage, w: &Words, o: &Overlay, assets: &As
     if !o.views {
         return;
     }
-    for (i, v) in stage.views.iter().enumerate().skip(1) {
+    for v in stage.views.iter().skip(1) {
         let mut kit = Kit::new(k, assets);
         let max = if beside { v.picture.w() } else { max };
         view_label(&mut kit, &v.name, "VICTIM'S VIEW", o.look, second, max);
@@ -731,9 +735,10 @@ fn caption(scene: &mut Scene, stage: &Stage, w: &Words, o: &Overlay, assets: &As
         };
         let (from, to) = if stage.format == Format::Sequence {
             (v.from + 0.15, end(v.from + 0.15, v.to))
+        } else if v.from <= 0.0 {
+            (start + 0.45, end(start, v.to))
         } else {
-            let from = start + 0.35 + 0.1 * i as f32;
-            (from, end(start, stage.seconds))
+            (v.from + 0.15, end(v.from + 0.15, v.to))
         };
         if to <= from {
             continue;
@@ -745,10 +750,6 @@ fn caption(scene: &mut Scene, stage: &Stage, w: &Words, o: &Overlay, assets: &As
         };
         dress(&mut label, from, to, side, second);
         scene.items.push(label);
-        if stage.format != Format::Sequence {
-            // Only the first victim is in these.
-            break;
-        }
     }
 }
 
@@ -765,33 +766,48 @@ fn mark(x: f32, y: f32, size: f32) -> Option<(Path, Path)> {
     Some((paths.next()?, paths.next()?))
 }
 
-/// The `M x y L x y Z` paths the logo files use.
-fn svg_path(d: &str) -> Option<Path> {
+/// The paths the logo files use: `M`, `L`, `H`, `V`, `Q` and `Z`, all with
+/// places on the page and not steps from the last one.
+pub(super) fn svg_path(d: &str) -> Option<Path> {
     let mut b = tiny_skia::PathBuilder::new();
-    let mut nums = Vec::new();
-    let mut start = true;
-    for tok in d.split_whitespace() {
-        if tok == "Z" {
-            b.close();
-            continue;
-        }
-        let tok = match tok.strip_prefix('M') {
-            Some(t) => {
-                start = true;
-                t
+    let (mut x, mut y) = (0.0, 0.0);
+    let mut rest = d.trim();
+    while let Some(c) = rest.chars().next() {
+        let args = &rest[c.len_utf8()..];
+        let end = args.find(|c: char| c.is_ascii_alphabetic());
+        let end = end.unwrap_or(args.len());
+        let nums = args[..end]
+            .split_whitespace()
+            .map(|n| n.parse::<f32>().ok())
+            .collect::<Option<Vec<f32>>>()?;
+        // Numbers that go on after a command repeat it.
+        let each = match c {
+            'M' | 'L' => 2,
+            'H' | 'V' => 1,
+            'Q' => 4,
+            'Z' if nums.is_empty() => {
+                b.close();
+                1
             }
-            None => tok.trim_start_matches('L'),
+            _ => return None,
         };
-        nums.push(tok.parse::<f32>().ok()?);
-        if let [x, y] = nums[..] {
-            if start {
-                b.move_to(x, y);
-                start = false;
-            } else {
-                b.line_to(x, y);
-            }
-            nums.clear();
+        if nums.len() % each != 0 {
+            return None;
         }
+        for (i, n) in nums.chunks_exact(each).enumerate() {
+            match (c, n) {
+                ('H', &[px]) => x = px,
+                ('V', &[py]) => y = py,
+                (_, &[.., px, py]) => (x, y) = (px, py),
+                _ => return None,
+            }
+            match (c, n) {
+                ('M', _) if i == 0 => b.move_to(x, y),
+                ('Q', &[cx, cy, ..]) => b.quad_to(cx, cy, x, y),
+                _ => b.line_to(x, y),
+            }
+        }
+        rest = &args[end..];
     }
     b.finish()
 }

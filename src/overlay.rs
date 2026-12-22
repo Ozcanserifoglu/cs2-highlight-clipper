@@ -4,6 +4,7 @@
 //! will be saved.
 
 pub mod looks;
+pub mod outro;
 pub mod scene;
 pub mod stream;
 pub mod text;
@@ -219,6 +220,8 @@ pub struct Overlay {
     /// Say when the video shows the victim's view.
     pub views: bool,
     pub watermark: Mark,
+    /// Close the video with the CS Clipper logo.
+    pub outro: bool,
 }
 
 impl Default for Overlay {
@@ -234,6 +237,7 @@ impl Default for Overlay {
             score: true,
             views: true,
             watermark: Mark::default(),
+            outro: true,
         }
     }
 }

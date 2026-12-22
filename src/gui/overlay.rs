@@ -13,6 +13,7 @@ use cs2_clipper::clips;
 use cs2_clipper::config::Settings;
 use cs2_clipper::finish::{self, Format, Recorded};
 use cs2_clipper::overlay::looks::{self, Stage, Words};
+use cs2_clipper::overlay::outro::{self, Drawing};
 use cs2_clipper::overlay::scene::{Canvas, Scene};
 use cs2_clipper::overlay::{
     self, Assets, COLORS, CaptionLook, Font, Idle, Mark, Motion, Overlay, Picture, Place, Rgb,
@@ -71,6 +72,10 @@ pub struct OverlayView {
     assets_for: Option<String>,
     problem: Option<String>,
     scene: Option<Scene>,
+    /// The outro at the size of the preview it was drawn for.
+    outro: Option<((u32, u32), Drawing)>,
+    /// Seconds the preview's views take, without the outro.
+    length: f32,
     drawn: Option<egui::TextureHandle>,
     drawn_at: Option<f32>,
     started: Instant,
@@ -90,6 +95,8 @@ impl Default for OverlayView {
             assets_for: None,
             problem: None,
             scene: None,
+            outro: None,
+            length: 0.0,
             drawn: None,
             drawn_at: None,
             started: Instant::now(),
@@ -213,6 +220,12 @@ impl OverlayView {
                     .checked_sub(Duration::from_secs_f32(skip))
                     .unwrap_or_else(Instant::now);
             }
+        }
+        // The outro is at the end.
+        if self.overlay.outro && !before.outro {
+            self.started = Instant::now()
+                .checked_sub(Duration::from_secs_f32((self.length - 1.0).max(0.0)))
+                .unwrap_or_else(Instant::now);
         }
         // Once per change, not on every pixel a slider moves.
         if self.dirty && !ctx.input(|i| i.pointer.any_down()) {
@@ -342,16 +355,33 @@ impl OverlayView {
             self.scene = Some(looks::build(&stage, &words, &self.overlay, &self.assets));
             self.drawn_at = None;
         }
+        self.length = stage.seconds;
+        let shuts = stage.seconds - outro::COVER_S;
+        let total = if self.overlay.outro {
+            shuts + outro::SECONDS
+        } else {
+            stage.seconds
+        };
         let mut t = self.started.elapsed().as_secs_f32();
-        if t > stage.seconds + REST_SECS {
+        if t > total + REST_SECS {
             self.started = Instant::now();
             t = 0.0;
         }
-        let t = t.min(stage.seconds - 0.02);
+        let t = t.min(total - 0.02);
+        let closing = self.overlay.outro && t >= shuts;
+        if closing && self.outro.as_ref().is_none_or(|o| o.0 != (w, h)) {
+            self.outro = Drawing::new(w as f32, h as f32).map(|d| ((w, h), d));
+        }
         if let Some(s) = &self.scene
-            && !self.drawn_at.is_some_and(|b| s.same(b, t))
+            && (closing || !self.drawn_at.is_some_and(|b| s.same(b, t)))
         {
-            paint(ui.ctx(), s, t, (w, h), &mut self.drawn);
+            let end = self.outro.as_ref().filter(|_| closing);
+            paint_with(ui.ctx(), (w, h), &mut self.drawn, |c| {
+                s.draw(t.min(stage.seconds - 0.02), c);
+                if let Some((_, d)) = end {
+                    d.draw(t - shuts, c);
+                }
+            });
         }
         self.drawn_at = Some(t);
 
@@ -451,6 +481,13 @@ impl OverlayView {
         ui.add_space(14.0);
         mark_controls(ui, &mut o.watermark, self.problem.as_deref());
         ui.add_space(14.0);
+        ui.label(theme::head("Outro", 22.0));
+        ui.checkbox(&mut o.outro, "End with the CS Clipper logo")
+            .on_hover_text(
+                "Two panels close over the last moment, the sound fades out and the logo \
+                 comes in. Adds under two seconds to each video, once to a montage",
+            );
+        ui.add_space(14.0);
         if ui
             .add_enabled(
                 *o != Overlay::default(),
@@ -483,10 +520,19 @@ pub fn paint(
     (w, h): (u32, u32),
     into: &mut Option<egui::TextureHandle>,
 ) {
+    paint_with(ctx, (w, h), into, |c| s.draw(t, c));
+}
+
+fn paint_with(
+    ctx: &egui::Context,
+    (w, h): (u32, u32),
+    into: &mut Option<egui::TextureHandle>,
+    draw: impl FnOnce(&mut Canvas),
+) {
     let Some(mut c) = Canvas::new(0.0, 0.0, w, h) else {
         return;
     };
-    s.draw(t, &mut c);
+    draw(&mut c);
     let img = egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], c.pix.data());
     match into {
         Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),

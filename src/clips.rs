@@ -331,6 +331,7 @@ mod tests {
                 goto_tick: 1,
                 has_audio: false,
             }],
+            beats: vec![],
         }
     }
 

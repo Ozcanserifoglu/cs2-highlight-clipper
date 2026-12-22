@@ -105,6 +105,9 @@ pub struct Account {
     /// What CS2 draws over the clips (`kill_feed`, `hidden`, `full`).
     /// Empty: the `[capture]` setting.
     pub hud: String,
+    /// Leave out the quiet time between kills. None: the `[finish]` setting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut: Option<bool>,
     /// What was picked on the Overlay page. None: the `[finish.overlay]`
     /// setting.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
@@ -134,6 +137,7 @@ impl fmt::Debug for Account {
             .field("auto_clips", &self.auto_clips)
             .field("install_hidden", &self.install_hidden)
             .field("hud", &self.hud)
+            .field("cut", &self.cut)
             .field("overlay", &self.overlay)
             .finish()
     }
@@ -238,6 +242,9 @@ impl Account {
         let mut s = settings.clone();
         if let Some(h) = crate::capture::Hud::from_key(&self.hud) {
             s.capture.hud = h;
+        }
+        if let Some(cut) = self.cut {
+            s.finish.cut = cut;
         }
         if let Some(o) = &self.overlay {
             s.finish.overlay = o.clone();

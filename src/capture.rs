@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::cs2::NoOverlay;
 use crate::record::{Borrowed, Recorder};
 use crate::sound::{Sound, Track, unix_now};
 use crate::tools::command;
@@ -286,6 +287,8 @@ pub struct FfmpegRecorder {
     sound: Option<Box<dyn Sound>>,
     /// The process id of the CS2 the app opened.
     cs2: Option<u32>,
+    /// Keeps Steam's messages out of it from the first view on.
+    no_overlay: Option<NoOverlay>,
     /// Whether its window can be filmed, once that has been tried.
     films_window: Option<bool>,
     /// Notes not passed on yet, and every note so far.
@@ -350,6 +353,7 @@ impl FfmpegRecorder {
             running: None,
             sound: None,
             cs2: None,
+            no_overlay: None,
             films_window: None,
             notes: Vec::new(),
             noted: Vec::new(),
@@ -384,7 +388,8 @@ impl FfmpegRecorder {
         let pid = self
             .cs2
             .filter(|_| self.settings.window && self.settings.input.is_empty())?;
-        if !crate::cs2::close_steam_overlay(pid) {
+        let overlay = self.no_overlay.get_or_insert_with(|| NoOverlay::of(pid));
+        if overlay.stuck() {
             self.note(
                 "Steam messages can show up in the clips. To keep them out, turn off the Steam \
                  overlay for CS2 in Steam: Properties, General."
@@ -427,6 +432,13 @@ impl FfmpegRecorder {
             self.noted.push(line.clone());
             self.notes.push(line);
         }
+    }
+
+    /// Every view is recorded: let Steam have its overlay back. Returns a line
+    /// for the log.
+    pub fn done(&mut self) -> Option<String> {
+        let n = self.no_overlay.take()?.closed();
+        Some(format!("Steam's overlay was closed {n} times"))
     }
 
     /// What was wrong with the sound of the views so far, if anything.

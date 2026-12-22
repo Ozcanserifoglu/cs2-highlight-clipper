@@ -12,7 +12,9 @@
 
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::thread::sleep;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
@@ -178,39 +180,200 @@ pub fn window_of(_pid: u32) -> Option<u64> {
     None
 }
 
-/// The PowerShell that ends the Steam overlay of the CS2 with process id
-/// `pid`, and of no other game. Prints how many are left.
-fn overlay_script(pid: u32) -> String {
-    format!(
-        "$o = {{ @(Get-CimInstance Win32_Process -Filter \"Name LIKE 'gameoverlayui%'\" | \
-         Where-Object {{ $_.CommandLine -match '-pid {pid}\\b' -or $_.ParentProcessId -eq {pid} }}) }}\n\
-         & $o | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}\n\
-         Start-Sleep -Milliseconds 300\n\
-         @(& $o).Count"
-    )
+/// Whether the command line of an overlay process says that it belongs to the
+/// game with process id `pid`, as in `gameoverlayui64.exe -pid 123 -gameid 730`.
+#[cfg(any(windows, test))]
+fn is_overlay_of(command_line: &str, pid: u32) -> bool {
+    let mut words = command_line.split_whitespace();
+    let pid = pid.to_string();
+    words.any(|w| w == "-pid") && words.next() == Some(pid.as_str())
 }
 
-/// Close the Steam overlay of the CS2 the app opened. Steam draws friends'
-/// messages into the game's own picture, where no recorder can leave them
-/// out. The overlay is a program of its own next to CS2, so nothing in the
-/// game is touched, and the next CS2 has it again. Returns whether it is gone.
-pub fn close_steam_overlay(pid: u32) -> bool {
-    if !cfg!(windows) {
-        return true;
+/// Keeps the Steam overlay of one CS2 closed until this is dropped. Steam
+/// draws friends' messages into the game's own picture, where no recorder can
+/// leave them out. The overlay is a program of its own next to CS2, so nothing
+/// in the game is touched.
+///
+/// Closing it once is not enough: Steam starts it again within seconds, and
+/// the new one greets the player with "Access Steam features from the overlay
+/// while playing" in the corner. In a recording from CS2 that box came up
+/// about three seconds after each closing. So this looks for a new one several
+/// times a second and closes it before it has anything to show.
+pub struct NoOverlay {
+    shared: Arc<Watch>,
+    thread: Option<JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct Watch {
+    stop: AtomicBool,
+    closed: AtomicU32,
+    /// Whether one could not be closed.
+    stuck: AtomicBool,
+}
+
+/// How often to look for a new overlay.
+const OVERLAY_LOOK: Duration = Duration::from_millis(200);
+
+impl NoOverlay {
+    /// Close the overlay of the CS2 with process id `pid`, and every one that
+    /// Steam starts for it later.
+    pub fn of(pid: u32) -> NoOverlay {
+        let shared = Arc::new(Watch::default());
+        let watch = shared.clone();
+        // Overlays that were there on the last look. One that Steam is still
+        // starting is left until the next look, so that Steam gets it started.
+        let mut known = None;
+        let mut look = move || {
+            let (closed, stuck) = close_overlays(pid, &mut known);
+            watch.closed.fetch_add(closed, Ordering::Relaxed);
+            watch.stuck.fetch_or(stuck, Ordering::Relaxed);
+            closed
+        };
+        if look() > 0 {
+            // For what it drew last to go.
+            sleep(Duration::from_millis(300));
+        }
+        let watch = shared.clone();
+        let thread = cfg!(windows).then(|| {
+            std::thread::spawn(move || {
+                while !watch.stop.load(Ordering::Relaxed) {
+                    look();
+                    sleep(OVERLAY_LOOK);
+                }
+            })
+        });
+        NoOverlay { shared, thread }
     }
-    let running = crate::tools::command("tasklist")
-        .args(["/NH", "/FO", "CSV"])
-        .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("gameoverlayui"));
-    if !running {
-        return true;
+
+    /// How many it has closed.
+    pub fn closed(&self) -> u32 {
+        self.shared.closed.load(Ordering::Relaxed)
     }
-    let mut script = crate::tools::command("powershell");
-    script
-        .args(["-NoProfile", "-NonInteractive", "-Command"])
-        .arg(overlay_script(pid));
-    crate::tools::output_within(script, Duration::from_secs(20))
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+
+    /// Whether Windows did not let the app close one.
+    pub fn stuck(&self) -> bool {
+        self.shared.stuck.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for NoOverlay {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// End the overlay processes of the game with process id `pid`, and of no
+/// other game. Leaves those not in `known`, unless that is `None`, and then
+/// puts all it saw there. Returns how many it ended, and whether one would
+/// not end.
+#[cfg(windows)]
+fn close_overlays(pid: u32, known: &mut Option<Vec<u32>>) -> (u32, bool) {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
+    };
+    let mut found = Vec::new();
+    // SAFETY: the snapshot is closed below, and `entry` has its size set, as
+    // these calls want.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if all == INVALID_HANDLE_VALUE {
+            return (0, false);
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(all, &mut entry) != 0;
+        while more {
+            let end = entry.szExeFile.iter().position(|c| *c == 0);
+            let name = String::from_utf16_lossy(&entry.szExeFile[..end.unwrap_or(0)]);
+            if name.to_ascii_lowercase().starts_with("gameoverlayui") {
+                found.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            }
+            more = Process32NextW(all, &mut entry) != 0;
+        }
+        CloseHandle(all);
+    }
+    let ids = found.iter().map(|f| f.0).collect();
+    let before = known.replace(ids);
+    let (mut closed, mut stuck) = (0, false);
+    for (id, parent) in found {
+        if before.as_ref().is_some_and(|b| !b.contains(&id)) {
+            continue;
+        }
+        // SAFETY: the handle is checked, used for this process only and closed.
+        unsafe {
+            let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE;
+            let process = OpenProcess(access, 0, id);
+            if process.is_null() {
+                // Gone since the list was made, or not the app's to end.
+                stuck |= parent == pid;
+                continue;
+            }
+            let ours = parent == pid
+                || command_line(process).is_some_and(|line| is_overlay_of(&line, pid));
+            if ours {
+                if TerminateProcess(process, 0) != 0 {
+                    closed += 1;
+                } else {
+                    stuck = true;
+                }
+            }
+            CloseHandle(process);
+        }
+    }
+    (closed, stuck)
+}
+
+#[cfg(not(windows))]
+fn close_overlays(_pid: u32, _known: &mut Option<Vec<u32>>) -> (u32, bool) {
+    (0, false)
+}
+
+/// The command line of a process, for a handle that may ask about it.
+#[cfg(windows)]
+fn command_line(process: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
+    use windows_sys::Wdk::System::Threading::{
+        NtQueryInformationProcess, ProcessCommandLineInformation,
+    };
+    use windows_sys::Win32::Foundation::UNICODE_STRING;
+    // The answer is a UNICODE_STRING with its letters behind it. A command
+    // line has at most 32767 of them. u64 for the pointer's alignment.
+    let mut buffer = vec![0u64; 8 * 1024 + 16];
+    let size = (buffer.len() * 8) as u32;
+    let mut used = 0;
+    // SAFETY: Windows writes at most `size` bytes into the buffer.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process,
+            ProcessCommandLineInformation,
+            buffer.as_mut_ptr().cast(),
+            size,
+            &mut used,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    // SAFETY: on success the buffer starts with this struct, whose pointer
+    // goes to `Length` bytes inside the same buffer.
+    let letters = unsafe {
+        let s = &*buffer.as_ptr().cast::<UNICODE_STRING>();
+        if s.Buffer.is_null() {
+            return None;
+        }
+        std::slice::from_raw_parts(s.Buffer, usize::from(s.Length) / 2)
+    };
+    Some(String::from_utf16_lossy(letters))
 }
 
 /// A console connection to CS2, and whether the app opened that CS2.
@@ -417,10 +580,58 @@ mod tests {
     }
 
     #[test]
-    fn only_the_overlay_of_this_cs2_is_closed() {
-        let s = overlay_script(123);
-        assert!(s.contains("-match '-pid 123\\b'"), "{s}");
-        assert!(s.contains("Name LIKE 'gameoverlayui%'"), "{s}");
+    fn knows_the_overlay_of_this_cs2() {
+        let line = r#""C:\Steam\gameoverlayui64.exe" -pid 123 -steampid 77 -gameid 730"#;
+        assert!(is_overlay_of(line, 123));
+        for other in [12, 1234, 77, 730] {
+            assert!(!is_overlay_of(line, other), "{other}");
+        }
+        assert!(!is_overlay_of("gameoverlayui64.exe -steampid 123", 123));
+    }
+
+    /// Programs that only wait, named and started like Steam's overlay.
+    #[cfg(windows)]
+    #[test]
+    fn keeps_the_overlay_of_this_cs2_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("gameoverlayui64.exe");
+        let cmd = std::env::var("ComSpec").unwrap();
+        std::fs::copy(cmd, &exe).unwrap();
+        let start = |pid: &str| {
+            crate::tools::command(&exe)
+                .args(["/k", "rem", "-pid", pid, "-gameid", "730"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let ended = |c: &mut std::process::Child| {
+            let end = Instant::now() + Duration::from_secs(3);
+            while c.try_wait().unwrap().is_none() && Instant::now() < end {
+                sleep(Duration::from_millis(20));
+            }
+            c.try_wait().unwrap().is_some()
+        };
+        // Process ids that Windows never gives out.
+        let (mut ours, mut other) = (start("4000000001"), start("4000000002"));
+        let guard = NoOverlay::of(4_000_000_001);
+        assert!(ended(&mut ours));
+        assert_eq!((guard.closed(), guard.stuck()), (1, false));
+        // Steam starts it again.
+        let again = Instant::now();
+        let mut ours = start("4000000001");
+        assert!(ended(&mut ours));
+        assert!(again.elapsed() < Duration::from_millis(1500));
+        assert_eq!(guard.closed(), 2);
+        drop(guard);
+        let mut later = start("4000000001");
+        sleep(Duration::from_millis(600));
+        assert!(later.try_wait().unwrap().is_none(), "left alone after");
+        assert!(other.try_wait().unwrap().is_none(), "another game's");
+        for c in [&mut later, &mut other] {
+            c.kill().unwrap();
+            c.wait().unwrap();
+        }
     }
 
     #[test]

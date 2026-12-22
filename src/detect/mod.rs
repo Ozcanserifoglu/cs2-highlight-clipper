@@ -271,6 +271,10 @@ fn group_score(cfg: &Config, tl: &Timeline, kills: &[KillAnalysis]) -> f32 {
     best + cfg.multikill_bonus * (n - 1) as f32 * pace
 }
 
+/// Seconds between two kills from which one victim can't stand beside the
+/// killer for both.
+const ALONE_S: f32 = 6.0;
+
 fn build_moment(
     tl: &Timeline,
     cfg: &Config,
@@ -368,10 +372,22 @@ fn build_moment(
         }
     };
     let mut povs = vec![pov(attacker, PovRole::Killer, start_tick, end_tick)];
-    // Victim POVs only for good shots, best first, then in kill order.
-    let mut shots: Vec<&KillAnalysis> = kills.iter().filter(|k| k.good_shot).collect();
-    shots.sort_by(|a, b| b.score.total_cmp(&a.score));
-    shots.truncate(cfg.max_victim_povs as usize);
+    // Victim POVs for good shots, best first, then in kill order. In a moment
+    // that has them, a kill far from all of those gets one as well: its part
+    // of the clip would have nobody to show beside the killer.
+    let mut ranked: Vec<&KillAnalysis> = kills.iter().filter(|k| k.shots > 0).collect();
+    ranked.sort_by(|a, b| {
+        let good = b.good_shot.cmp(&a.good_shot);
+        good.then(b.score.total_cmp(&a.score))
+    });
+    let far = tl.ticks(ALONE_S);
+    let mut shots: Vec<&KillAnalysis> = Vec::new();
+    for k in ranked {
+        let alone = !shots.is_empty() && shots.iter().all(|s| s.tick.abs_diff(k.tick) > far);
+        if shots.len() < cfg.max_victim_povs as usize && (k.good_shot || alone) {
+            shots.push(k);
+        }
+    }
     shots.sort_by_key(|k| k.tick);
     for k in shots {
         if povs.iter().any(|p| p.slot == k.victim) || k.tick < start_tick {
