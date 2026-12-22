@@ -326,7 +326,11 @@ fn build_moment(
     let (mut start_tick, end_tick) = match &clutch {
         Some(c) => {
             let last_kill = kills.iter().map(|k| k.tick).max().unwrap_or(c.end_tick);
-            let end = c.end_tick.max(last_kill) + tl.ticks(cfg.post_roll_s);
+            // Nothing worth a clip happens this long after the last kill. It
+            // also stops a clip whose end was read wrong from the demo.
+            let quiet = kills.iter().map(|k| k.tick).max().unwrap_or(c.start_tick)
+                + tl.ticks(cfg.clutch_max_s);
+            let end = c.end_tick.min(quiet).max(last_kill) + tl.ticks(cfg.post_roll_s);
             let mut start = c.start_tick.saturating_sub(tl.ticks(cfg.pre_roll_s));
             let max_len = tl.ticks(cfg.clutch_max_s);
             if end - start > max_len {
@@ -346,6 +350,9 @@ fn build_moment(
     if let Some(r) = round {
         start_tick = start_tick.max(r.live_tick);
     }
+    // Whatever the demo says, no clip is longer than this. Its end matters
+    // more than its start.
+    start_tick = start_tick.max(end_tick.saturating_sub(tl.ticks(cfg.clip_max_s)));
 
     let pov = |slot: Slot, role: PovRole, start: u32, end: u32| {
         let p = tl.player(slot);
@@ -367,7 +374,7 @@ fn build_moment(
     shots.truncate(cfg.max_victim_povs as usize);
     shots.sort_by_key(|k| k.tick);
     for k in shots {
-        if povs.iter().any(|p| p.slot == k.victim) {
+        if povs.iter().any(|p| p.slot == k.victim) || k.tick < start_tick {
             continue;
         }
         let start = fight_start(k).saturating_sub(lead).max(start_tick);

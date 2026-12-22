@@ -87,6 +87,8 @@ pub struct Config {
     pub clutch_kill_weight: f32,
     /// Longest clutch clip; longer ones start closer to the first fight (seconds).
     pub clutch_max_s: f32,
+    /// No clip is longer than this, whatever the demo says (seconds).
+    pub clip_max_s: f32,
     /// A kill with at least this score counts as a good shot and also gets
     /// the victim's POV recorded.
     pub victim_pov_min_score: f32,
@@ -154,6 +156,7 @@ impl Default for Config {
             clutch_lost_factor: 0.6,
             clutch_kill_weight: 0.25,
             clutch_max_s: 45.0,
+            clip_max_s: 120.0,
             victim_pov_min_score: 70.0,
             victim_pov_tags: ["one-tap", "flick", "noscope"].map(String::from).to_vec(),
             max_victim_povs: 3,

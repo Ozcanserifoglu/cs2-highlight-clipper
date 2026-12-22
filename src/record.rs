@@ -165,10 +165,11 @@ impl Console for Netcon {
         if let Some(f) = &mut self.output.lock().unwrap().transcript {
             let _ = writeln!(f, "> {line}");
         }
-        self.stream.write_all(line.as_bytes())?;
-        self.stream.write_all(b"\n")?;
-        self.stream.flush()?;
-        Ok(())
+        let line = format!("{line}\n");
+        let sent = self.stream.write_all(line.as_bytes());
+        sent.and_then(|()| self.stream.flush())
+            .context(CLOSED)
+            .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
     fn demo_tick(&mut self, wait: Duration) -> Option<u32> {
@@ -252,6 +253,8 @@ fn jumps(lines: &[String]) -> (bool, Option<u32>) {
     state
 }
 
+const CLOSED: &str = "CS2 closed before the recording was done. Press Record to try again.";
+
 /// An error when `lines` say that CS2 crashed, or when it has hung up.
 pub(crate) fn still_there(console: &dyn Console, lines: &[String]) -> Result<()> {
     if let Some(at) = lines
@@ -261,7 +264,7 @@ pub(crate) fn still_there(console: &dyn Console, lines: &[String]) -> Result<()>
         bail!("CS2 crashed ({at}). Close its error window and press Record again.");
     }
     if console.closed() {
-        bail!("CS2 closed before the recording was done. Press Record to try again.");
+        bail!(CLOSED);
     }
     Ok(())
 }
@@ -290,6 +293,10 @@ pub trait Recorder {
     fn stop(&mut self) -> Result<Option<PathBuf>>;
     /// What the player should know about the recordings since the last call.
     fn notes(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Lines about the recordings since the last call for the log only.
+    fn details(&mut self) -> Vec<String> {
         Vec::new()
     }
 }
@@ -469,10 +476,9 @@ fn film(
         ));
         let mut povs = Vec::new();
         let result: Result<()> = clip.povs.iter().try_for_each(|pov| {
-            povs.push(film_view(
-                plan, pov, &mut demo, console, recorder, opts, log,
-            )?);
-            Ok(())
+            let (view, ended) = film_view(plan, pov, &mut demo, console, recorder, opts, log)?;
+            povs.push(view);
+            ended
         });
         if result.is_ok() || !povs.is_empty() {
             done.push(RecordedClip {
@@ -538,7 +544,12 @@ fn open_demo(
     })
 }
 
-/// Take CS2 to `pov` and record it.
+/// The longest a view is recorded, whatever the plan says. Longer than any
+/// clip the app plans; a plan from an older version can ask for more.
+const LONGEST_VIEW_S: f32 = 180.0;
+
+/// Take CS2 to `pov` and record it. When something goes wrong while the view
+/// plays, the part up to there comes back with what went wrong.
 fn film_view(
     plan: &RecordingPlan,
     pov: &PovRecording,
@@ -547,7 +558,7 @@ fn film_view(
     recorder: &mut dyn Recorder,
     opts: &RecordOptions,
     log: &mut dyn FnMut(&str),
-) -> Result<RecordedPov> {
+) -> Result<(RecordedPov, Result<()>)> {
     if opts
         .cancel
         .as_ref()
@@ -575,7 +586,14 @@ fn film_view(
     }
     wait(opts, opts.seek_wait_s);
     demo.at_tick = pov.end_tick;
-    log(&format!("recording {} ({:.1} s)", pov.file, pov.seconds));
+    let seconds = pov.seconds.min(LONGEST_VIEW_S);
+    log(&format!("recording {} ({seconds:.1} s)", pov.file));
+    if seconds < pov.seconds {
+        log(&format!(
+            "The plan has {:.0} s for this view; it stops after {seconds:.0} s. Analyse the demo again.",
+            pov.seconds
+        ));
+    }
     recorder.start(&pov.file)?;
     let filmed = (|| -> Result<()> {
         let mark = console.mark();
@@ -583,7 +601,7 @@ fn film_view(
             console.send(line)?;
         }
         if opts.real_time {
-            let left = play_for(console, mark, pov.seconds)?;
+            let left = play_for(console, mark, seconds)?;
             if left > 0.0 {
                 log(&format!(
                     "The demo ended {left:.1} s before the clip did; the clip stops there"
@@ -597,11 +615,15 @@ fn film_view(
     })();
     // Also when CS2 is gone, so that the view up to there is a whole file.
     let raw = recorder.stop();
-    for note in recorder.notes() {
-        log(&note);
+    for line in recorder.details().iter().chain(&recorder.notes()) {
+        log(line);
     }
-    filmed?;
-    let file = match (raw?, &opts.out_dir) {
+    let raw = match raw {
+        Ok(raw) => raw,
+        // What went wrong first says more.
+        Err(e) => return Err(filmed.err().unwrap_or(e)),
+    };
+    let file = match (raw, &opts.out_dir) {
         (Some(raw), Some(dir)) => {
             if opts.real_time {
                 wait_until_written(&raw);
@@ -613,13 +635,14 @@ fn film_view(
         (Some(raw), None) => raw.to_string_lossy().into_owned(),
         (None, _) => pov.file.clone(),
     };
-    Ok(RecordedPov {
+    let view = RecordedPov {
         role: pov.role,
         name: pov.name.clone(),
         file,
         goto_tick: pov.goto_tick,
         has_audio: false,
-    })
+    };
+    Ok((view, filmed))
 }
 
 /// Let the demo play for `seconds`, or until CS2 says that it is over.
@@ -865,6 +888,28 @@ fn settle_at(
     }
 }
 
+/// The videos of a recording.
+#[derive(Debug, Default)]
+pub struct Made {
+    pub files: Vec<PathBuf>,
+    /// What was wrong with their sound, if anything.
+    pub sound_problem: Option<String>,
+}
+
+impl Made {
+    /// One line for the player.
+    pub fn sentence(&self) -> String {
+        let made = match self.files.len() {
+            1 => "Made 1 video. It is on My clips.".to_string(),
+            n => format!("Made {n} videos. They are on My clips."),
+        };
+        match &self.sound_problem {
+            Some(p) => format!("{made} {p}"),
+            None => made,
+        }
+    }
+}
+
 /// Play each moment in CS2, record the screen and make the finished videos:
 /// what the app's Record buttons run. `plans` share one output folder;
 /// `montage` joins them. ffmpeg is fetched into `app_dir` on first use.
@@ -878,7 +923,7 @@ pub fn record_and_finish(
     app_dir: &Path,
     cancel: Option<Arc<AtomicBool>>,
     log: &mut dyn FnMut(&str),
-) -> Result<Vec<PathBuf>> {
+) -> Result<Made> {
     let tools = find_or_fetch(
         app_dir,
         &settings.finish.ffmpeg,
@@ -930,14 +975,19 @@ pub fn record_and_finish(
         ..settings.finish.clone()
     };
     let made = finish_all(out, &finish, log);
+    let sound_problem = rec.sound_problem().map(String::from);
     match (failed, made) {
-        (None, made) => made,
+        (None, made) => Ok(Made {
+            files: made?,
+            sound_problem,
+        }),
         // The views from before it went wrong are worth keeping.
         (Some(e), Ok(made)) if !made.is_empty() => {
             let why = format!("{e:#}");
             bail!(
-                "{}. What was recorded before that is on My clips.",
-                why.trim_end_matches('.')
+                "{}. What was recorded before that is on My clips.{}",
+                why.trim_end_matches('.'),
+                sound_problem.map(|p| format!(" {p}")).unwrap_or_default()
             )
         }
         (Some(e), _) => Err(e),
@@ -1370,6 +1420,8 @@ mod tests {
         Menu,
         /// Goes back to the menu and dies on the next `playdemo`.
         Crash,
+        /// Closes, as when the player closes it.
+        Close,
         /// Stays on the last tick and never finishes a jump away from it.
         Stuck,
     }
@@ -1410,6 +1462,10 @@ mod tests {
                     && tick >= last
                 {
                     (over, playing, tick) = (true, None, last);
+                    if then == AtEnd::Close {
+                        let _ = out.shutdown(std::net::Shutdown::Both);
+                        return;
+                    }
                     if then != AtEnd::Stuck {
                         loaded = None;
                         let _ = writeln!(
@@ -1677,6 +1733,28 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_part_of_a_view_that_cs2_closed_in() {
+        let (addr, _) = pretend_cs2(Game {
+            end: Some((5064, AtEnd::Close)),
+            ..GAME
+        });
+        let (views, result) = views_in(&addr, &[last_round_plan()]);
+        assert_eq!(result.unwrap_err().to_string(), CLOSED);
+        assert_eq!(views, 1);
+    }
+
+    #[test]
+    fn the_player_hears_about_missing_sound() {
+        let mut m = Made {
+            files: vec!["a.mp4".into()],
+            sound_problem: None,
+        };
+        assert_eq!(m.sentence(), "Made 1 video. It is on My clips.");
+        m.sound_problem = Some("CS2 played no sound.".into());
+        assert!(m.sentence().ends_with("My clips. CS2 played no sound."));
+    }
+
+    #[test]
     fn keeps_the_views_from_before_it_went_wrong() {
         let (addr, _) = pretend_cs2(Game {
             end: Some((5064, AtEnd::Crash)),
@@ -1805,7 +1883,8 @@ mod tests {
             None,
             &mut |l| lines.push(l.to_string()),
         )
-        .unwrap();
+        .unwrap()
+        .files;
         let names: Vec<String> = made
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())

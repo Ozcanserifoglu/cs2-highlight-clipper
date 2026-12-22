@@ -62,7 +62,7 @@ pub fn round_clutches(tl: &Timeline, r: &Round) -> Vec<Clutch> {
     if r.roster.len() < 2 {
         return Vec::new();
     }
-    let end = r.end_tick.unwrap_or_else(|| last_tick(tl));
+    let end = tl.round_limit(r);
     let grace = tl.ticks(0.5);
 
     // When did each rostered player die (None: alive at round end)?
@@ -118,25 +118,28 @@ pub fn round_clutches(tl: &Timeline, r: &Round) -> Vec<Clutch> {
         .into_iter()
         .map(|(team, player, start_tick, opponents)| {
             let death = deaths.iter().find(|d| d.1 == player).map(|d| d.0);
+            // When the last enemy died (None: not all of them did).
+            let last_enemy = r
+                .roster
+                .iter()
+                .filter(|e| e.team != team)
+                .map(|e| deaths.iter().find(|d| d.1 == e.slot).map(|d| d.0))
+                .collect::<Option<Vec<u32>>>()
+                .and_then(|v| v.into_iter().max());
             let won = match r.winner {
                 Some(w) => w == team,
-                // No round_end (demo cut short): won if every enemy died first.
-                None => {
-                    let last_enemy = r
-                        .roster
-                        .iter()
-                        .filter(|e| e.team != team)
-                        .map(|e| deaths.iter().find(|d| d.1 == e.slot).map(|d| d.0))
-                        .collect::<Option<Vec<u32>>>()
-                        .and_then(|v| v.into_iter().max());
-                    match (last_enemy, death) {
-                        (Some(e), Some(d)) => e < d,
-                        (Some(_), None) => true,
-                        (None, _) => false,
-                    }
-                }
+                // The demo does not say: won if every enemy died first.
+                None => match (last_enemy, death) {
+                    (Some(e), Some(d)) => e < d,
+                    (Some(_), None) => true,
+                    (None, _) => false,
+                },
             };
-            let end_tick = death.unwrap_or(end).min(end);
+            let mut end_tick = death.unwrap_or(end).min(end);
+            if let (None, true, Some(e)) = (r.end_tick, won, last_enemy) {
+                // Without the round's end, the last kill is what decided it.
+                end_tick = end_tick.min(e);
+            }
             let kills = tl
                 .kills
                 .iter()
@@ -158,12 +161,4 @@ pub fn round_clutches(tl: &Timeline, r: &Round) -> Vec<Clutch> {
             }
         })
         .collect()
-}
-
-fn last_tick(tl: &Timeline) -> u32 {
-    tl.tracks
-        .iter()
-        .filter_map(|t| t.last().map(|s| s.tick))
-        .max()
-        .unwrap_or(0)
 }

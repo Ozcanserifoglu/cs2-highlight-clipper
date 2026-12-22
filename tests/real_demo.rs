@@ -5,7 +5,7 @@ use std::path::Path;
 
 use cs2_clipper::config::Config;
 use cs2_clipper::detect::{HighlightKind, PovRole, find_moments};
-use cs2_clipper::parse::parse_file;
+use cs2_clipper::parse::{parse_file, parse_without_round_end};
 use cs2_clipper::plan::{RecordTemplates, build_plan};
 
 const DEMO: &str = "demos/test_demo.dem";
@@ -32,6 +32,15 @@ fn mirage_test_demo() {
     let s = tl.sample_at(3, 5000, 0).unwrap();
     assert!((s.pos[0] - -728.695).abs() < 0.01 && (s.pos[1] - -1138.457).abs() < 0.01);
     assert!((s.pitch - 1.0897).abs() < 0.01 && (s.yaw - -67.446).abs() < 0.01);
+
+    // Without the events, the game's own state gives the same rounds.
+    let same = parse_without_round_end(&std::fs::read(&path).unwrap()).unwrap();
+    let ends = |tl: &cs2_clipper::model::Timeline| -> Vec<_> {
+        let rounds = tl.rounds.iter();
+        rounds.map(|r| (r.number, r.end_tick, r.winner)).collect()
+    };
+    assert!(tl.rounds.iter().all(|r| r.end_tick.is_some()));
+    assert_eq!(ends(&tl), ends(&same));
 
     // The last kill of the last round is close to the end of the demo.
     let last_kill = tl.kills.iter().map(|k| k.tick).max().unwrap();

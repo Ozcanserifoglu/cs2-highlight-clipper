@@ -298,7 +298,9 @@ The round winner decides whether the clutch was won. The app lists:
 
 A won 1v1 starts at 60 and a won 1v5 at 100 (`clutch_scores`). A lost clutch gets 60% of that. A quarter of the final score comes from the best kill of the clutch, so a 1v2 won with a clean one tap ranks above a 1v2 won with a spray. The kills a player makes while alone belong to the clutch moment and are not listed again on their own. A clutch can still carry the `peek` and `2K` badges.
 
-The clip runs from just before the last teammate died to the end of the round, or to the clutching player's death. Clutches longer than 45 s (`clutch_max_s`) start closer to the first fight.
+The clip runs from just before the last teammate died to the end of the round, or to the clutching player's death. Clutches longer than 45 s (`clutch_max_s`) start closer to the first fight. No clip runs on for more than 45 s after its last kill, and none is longer than 2 minutes (`clip_max_s`).
+
+Some Valve demos have no event for the end of a round. The app then reads the end from the game's own state in the demo, which has it on the same tick. Matches that an older version analysed are read again by themselves the first time you open the new one.
 
 ## The victim's view
 
@@ -350,7 +352,7 @@ CI (`.github/workflows/ci.yml`) runs rustfmt, clippy with warnings as errors and
 - The update inside the app from one published release to the next. The tests cover it with canned GitHub replies.
 - The demo link format and its host. The app accepts any `http` or `https` link that Valve's reply carries.
 - Recording only the CS2 window in the real game. The recordings made there so far, with the views and the sound right, took the whole screen. Whether `gfxcapture` gets the window in every window mode is open too.
-- What CS2 does when a demo runs out while the app records. The app is ready for a CS2 that goes back to its menu and for one that stays on the last tick; both were tried on a stand-in only.
+- Going on after a demo has run out. In a real recording CS2 went back to its main menu at the end of the demo. Opening the demo again from there has been tried on a stand-in only.
 - Whether 2 s after `demo_gototick` is enough for the picture to settle before recording starts.
 - How far the `spotted` flag lags behind real sight. The 120 ms floor is a guess from one demo.
 - The app on macOS.
