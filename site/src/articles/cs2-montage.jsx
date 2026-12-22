@@ -34,8 +34,8 @@ export default {
           </p>
           <p>
             <a href="/">CS Clipper</a> can do the searching. Its Your best card ranks the moments of every match it has
-            read, and Record a montage is made to film the top five and join them, best one last. It has no sound, so
-            you lose the shots.
+            read, and Record a montage is made to film the top five and join them, best one last. The
+            shots and footsteps stay in.
           </p>
         </>
       ),

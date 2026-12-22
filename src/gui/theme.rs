@@ -34,7 +34,7 @@ pub const BLUE: Color32 = Color32::from_rgb(0x5f, 0xb7, 0xc3);
 pub const RED: Color32 = Color32::from_rgb(0xff, 0x6e, 0x5a);
 pub const PURPLE: Color32 = Color32::from_rgb(0xd4, 0x9a, 0xe8);
 
-/// The condensed bold face the site uses for headings and scores.
+/// The face the site and the videos use for headings and scores.
 pub const HEAD: &str = "head";
 
 /// Text in the heading face.
@@ -53,14 +53,7 @@ pub fn fonts() -> egui::FontDefinitions {
             std::sync::Arc::new(egui::FontData::from_owned(bytes)),
         );
     };
-    add(
-        "barlow-latin",
-        include_bytes!("../../assets/fonts/BarlowCondensed-Bold-latin.ttf").to_vec(),
-    );
-    add(
-        "barlow-latin-ext",
-        include_bytes!("../../assets/fonts/BarlowCondensed-Bold-latin-ext.ttf").to_vec(),
-    );
+    add("headline", cs2_clipper::overlay::text::HEADLINE.to_vec());
     // The site's body text is the system font; on Windows that is Segoe UI.
     let body = [r"C:\Windows\Fonts\segoeui.ttf"]
         .iter()
@@ -80,7 +73,7 @@ pub fn fonts() -> egui::FontDefinitions {
             .or_default()
             .insert(0, "segoe".into());
     }
-    let mut head_family = vec!["barlow-latin".to_string(), "barlow-latin-ext".to_string()];
+    let mut head_family = vec!["headline".to_string()];
     head_family.extend(prop);
     fonts
         .families

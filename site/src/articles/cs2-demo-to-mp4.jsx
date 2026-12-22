@@ -34,12 +34,12 @@ export default {
               ["Cost", "Free", "Free"],
               ["Finding the round", "You look for it in the demo", "Moments come as a list, best first"],
               ["Filming", "Console commands and your own screen recorder", "Tick the moments and press Record"],
-              ["Sound", "Yes", "Not yet"],
+              ["Sound", "Whatever your recorder picks up", "CS2 only, without Discord or music"],
               ["Files", "Whatever you cut", "Wide and vertical, and a side by side when the victim was filmed too"],
             ]}
           />
           <p>
-            If you need sound, or only one clip, do it by hand. We make CS Clipper, so keep that in mind when you read
+            For a single clip, doing it by hand is quick enough. We make CS Clipper, so keep that in mind when you read
             its column.
           </p>
         </>
@@ -129,7 +129,7 @@ demo_resume`}</Cmd>
           </p>
           <p>
             It starts that CS2 with <code>-insecure</code>, which keeps the session off servers protected by VAC, and
-            closes it when the last clip is done. Clips have no sound yet, and CS2 has to stay on screen while it works.
+            closes it when the last clip is done. Clips have the game's sound. CS2 has to stay on screen while it works.
           </p>
         </App>
       ),

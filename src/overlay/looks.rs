@@ -319,7 +319,7 @@ fn slice(kit: &mut Kit, w: &Words, o: &Overlay, accent: Rgb, max: f32) {
     let mut x = 0.0;
     let soft = (16.0 * k, 0.45);
     if o.score {
-        let pen = kit.pen(Font::Poster);
+        let pen = kit.pen(Font::Heavy);
         let size = 74.0 * k;
         let n = text::line(&format!("{:.0}", w.score), pen, size, 0.0);
         let block = n.width + 40.0 * k;
@@ -346,9 +346,9 @@ fn slice(kit: &mut Kit, w: &Words, o: &Overlay, accent: Rgb, max: f32) {
         x += 23.0 * k;
     }
     let room = max - x - lean - 60.0 * k;
-    let name = text::fit(&w.player, kit.pen(Font::Barlow), 64.0 * k, 0.0, room);
+    let name = text::fit(&w.player, kit.pen(Font::Headline), 58.0 * k, 0.0, room);
     let title = title_parts(&w.title).join("  ·  ");
-    let title = text::fit(&title, kit.pen(Font::Barlow), 31.0 * k, 0.05, room);
+    let title = text::fit(&title, kit.pen(Font::Headline), 31.0 * k, 0.05, room);
     let wide = name.width.max(title.width) + lean + 40.0 * k;
     kit.panel(
         x,
@@ -361,7 +361,7 @@ fn slice(kit: &mut Kit, w: &Words, o: &Overlay, accent: Rgb, max: f32) {
     // The words lean with the panel: the lower line starts further left.
     let left = x + lean + 16.0 * k;
     if title.width > 0.0 {
-        kit.words(&name, left, 61.0 * k, Ink::flat(CREAM), 2.0);
+        kit.words(&name, left, 59.0 * k, Ink::flat(CREAM), 2.0);
         kit.words(&title, left - 11.0 * k, 98.0 * k, Ink::flat(accent), 3.0);
     } else {
         let base = (h + name.cap) / 2.0;
@@ -375,14 +375,14 @@ fn punch(kit: &mut Kit, w: &Words, o: &Overlay, accent: Rgb, max: f32) {
     let mut titles = title_parts(&w.title).into_iter();
     let first = titles.next().unwrap_or_default();
     let more = titles.collect::<Vec<_>>().join("  ·  ");
-    let big = text::fit(&first, kit.pen(Font::Poster), 190.0 * k, 0.01, max);
+    let big = text::fit(&first, kit.pen(Font::Heavy), 190.0 * k, 0.01, max);
     let ink = Ink::flat(CREAM).edge(DARK, 16.0 * k).shadow(20.0 * k, 0.55);
     kit.words(&big, 0.0, 0.0, ink, 0.0);
 
     let h = 62.0 * k;
     let lean = h * SLANT;
     let top = -14.0 * k;
-    let name = text::fit(&w.player, kit.pen(Font::Fast), 50.0 * k, 0.0, max * 0.7);
+    let name = text::fit(&w.player, kit.pen(Font::Italic), 50.0 * k, 0.0, max * 0.7);
     let wide = name.width + lean + 34.0 * k;
     let x = -10.0 * k;
     kit.panel(
@@ -401,7 +401,7 @@ fn punch(kit: &mut Kit, w: &Words, o: &Overlay, accent: Rgb, max: f32) {
         (false, _) => more,
     };
     if !extra.is_empty() {
-        let l = text::line(&extra, kit.pen(Font::Fast), 50.0 * k, 0.0);
+        let l = text::line(&extra, kit.pen(Font::Italic), 50.0 * k, 0.0);
         let x = x + wide + 7.0 * k;
         kit.panel(
             x,
@@ -433,7 +433,7 @@ fn bar(kit: &mut Kit, w: &Words, o: &Overlay, accent: Rgb, wide: f32) {
     });
     let pad = 26.0 * k;
     let size = 40.0 * k;
-    let pen = kit.pen(Font::Barlow);
+    let pen = kit.pen(Font::Headline);
     let name = text::fit(&w.player, pen, size, 0.0, wide * 0.42);
     let base = (h + 5.0 * k + name.cap) / 2.0;
     kit.words(&name, pad, base, Ink::flat(CREAM), 1.0);
@@ -460,14 +460,14 @@ fn bar(kit: &mut Kit, w: &Words, o: &Overlay, accent: Rgb, wide: f32) {
 fn clean(kit: &mut Kit, w: &Words, o: &Overlay, accent: Rgb, place: Place, max: f32) {
     let k = kit.k;
     let soft = |c| Ink::flat(c).edge(DARK, 5.0 * k).shadow(9.0 * k, 0.7);
-    let name = text::fit(&w.player, kit.pen(Font::Barlow), 70.0 * k, 0.0, max);
+    let name = text::fit(&w.player, kit.pen(Font::Headline), 64.0 * k, 0.0, max);
     let mut under = title_parts(&w.title);
     if o.score {
         under.push(format!("{:.0}", w.score));
     }
     let l = text::fit(
         &under.join("  ·  "),
-        kit.pen(Font::Barlow),
+        kit.pen(Font::Headline),
         36.0 * k,
         0.05,
         max,
@@ -487,15 +487,15 @@ fn view_label(kit: &mut Kit, name: &str, what: &str, look: CaptionLook, accent: 
     let k = kit.k;
     if look == CaptionLook::Clean {
         let soft = |c| Ink::flat(c).edge(DARK, 4.0 * k).shadow(8.0 * k, 0.7);
-        let what = text::line(what, kit.pen(Font::Barlow), 28.0 * k, 0.05);
-        let name = text::fit(name, kit.pen(Font::Barlow), 48.0 * k, 0.0, max);
+        let what = text::line(what, kit.pen(Font::Headline), 28.0 * k, 0.05);
+        let name = text::fit(name, kit.pen(Font::Headline), 48.0 * k, 0.0, max);
         kit.words(&name, 0.0, 0.0, soft(CREAM), 0.0);
         kit.words(&what, 0.0, 32.0 * k, soft(accent), 1.0);
         return;
     }
     let h = 58.0 * k;
     let lean = h * SLANT;
-    let what = text::line(what, kit.pen(Font::Barlow), 28.0 * k, 0.05);
+    let what = text::line(what, kit.pen(Font::Headline), 28.0 * k, 0.05);
     let block = what.width + lean + 24.0 * k;
     let soft = (10.0 * k, 0.4);
     kit.panel(
@@ -516,7 +516,7 @@ fn view_label(kit: &mut Kit, name: &str, what: &str, look: CaptionLook, accent: 
     );
     let x = block + 6.0 * k;
     let room = max - x - lean - 40.0 * k;
-    let name = text::fit(name, kit.pen(Font::Barlow), 42.0 * k, 0.0, room);
+    let name = text::fit(name, kit.pen(Font::Headline), 42.0 * k, 0.0, room);
     let ink = Ink::flat(DARK).alpha(0.93).shadow(soft.0, soft.1);
     kit.panel(x, 0.0, name.width + lean + 28.0 * k, h, ink, 1.0);
     kit.words(
@@ -855,7 +855,7 @@ pub fn mark_item(m: &Mark, one: f32, area: &Area, assets: &Assets) -> Option<Ite
     match m.picture {
         Picture::Off => return None,
         Picture::Text => {
-            let l = text::fit(m.text.trim(), kit.pen(m.font), 46.0 * k, 0.02, area.w());
+            let l = text::fit(m.text.trim(), kit.pen(m.font), 42.0 * k, 0.01, area.w());
             kit.words(&l, 0.0, 0.0, soft, 0.0);
             kit.glow = l.path(0.0, 0.0).and_then(|p| Sprite::shape(&p, bare));
         }
@@ -868,7 +868,7 @@ pub fn mark_item(m: &Mark, one: f32, area: &Area, assets: &Assets) -> Option<Ite
                 delay: 0.0,
             });
             kit.cover(Area::new(0.0, 0.0, size, size));
-            let l = text::line("CS CLIPPER", kit.pen(Font::Barlow), 46.0 * k, 0.02);
+            let l = text::line("CS CLIPPER", kit.pen(Font::Headline), 43.0 * k, 0.01);
             let (x, base) = (size + 14.0 * k, (size + l.cap) / 2.0);
             kit.words(&l, x, base, soft, 1.0);
             let p = l.path(x, base)?;

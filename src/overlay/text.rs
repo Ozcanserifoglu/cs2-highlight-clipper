@@ -8,30 +8,38 @@ use harfrust::{Buffer, ShapeOptions, ShaperFont, font::Blob};
 use serde::{Deserialize, Serialize};
 use tiny_skia::{Path, PathBuilder, Transform};
 
-/// Typefaces the overlay can write in. All of them have Turkish letters.
+/// Finlandica Headline ExtraBold: the overlay's main face and the app's
+/// headings.
+pub const HEADLINE: &[u8] = include_bytes!("../../assets/fonts/FinlandicaHeadline-ExtraBold.ttf");
+
+/// Typefaces the overlay can write in. All of them have Turkish and Cyrillic
+/// letters. The aliases are the fonts of the first test builds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Font {
-    /// Barlow Condensed Bold, the app's heading font.
+    /// Finlandica Headline ExtraBold.
     #[default]
-    Barlow,
-    /// Barlow Condensed ExtraBold Italic.
-    Fast,
-    /// Anton, tall and heavy.
-    Poster,
-    /// Chakra Petch Bold, square cut.
-    Tech,
+    #[serde(alias = "barlow")]
+    Headline,
+    #[serde(alias = "fast")]
+    Italic,
+    /// Finlandica Headline Black.
+    #[serde(alias = "poster")]
+    Heavy,
+    /// Sofia Sans Condensed ExtraBold, for long lines.
+    #[serde(alias = "tech")]
+    Narrow,
 }
 
 impl Font {
-    pub const ALL: [Font; 4] = [Font::Barlow, Font::Fast, Font::Poster, Font::Tech];
+    pub const ALL: [Font; 4] = [Font::Headline, Font::Italic, Font::Heavy, Font::Narrow];
 
     pub fn label(self) -> &'static str {
         match self {
-            Font::Barlow => "Barlow",
-            Font::Fast => "Italic",
-            Font::Poster => "Poster",
-            Font::Tech => "Tech",
+            Font::Headline => "Headline",
+            Font::Italic => "Italic",
+            Font::Heavy => "Heavy",
+            Font::Narrow => "Narrow",
         }
     }
 
@@ -40,14 +48,16 @@ impl Font {
         let load = |b: &'static [u8]| Face::new(b.to_vec(), 0).expect("a bundled font reads");
         &FACES.get_or_init(|| {
             [
+                load(HEADLINE),
                 load(include_bytes!(
-                    "../../assets/fonts/BarlowCondensed-Bold.ttf"
+                    "../../assets/fonts/FinlandicaHeadline-ExtraBoldItalic.ttf"
                 )),
                 load(include_bytes!(
-                    "../../assets/fonts/BarlowCondensed-ExtraBoldItalic.ttf"
+                    "../../assets/fonts/FinlandicaHeadline-Black.ttf"
                 )),
-                load(include_bytes!("../../assets/fonts/Anton-Regular.ttf")),
-                load(include_bytes!("../../assets/fonts/ChakraPetch-Bold.ttf")),
+                load(include_bytes!(
+                    "../../assets/fonts/SofiaSansCondensed-ExtraBold.ttf"
+                )),
             ]
         })[self as usize]
     }
@@ -311,8 +321,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_font_writes_turkish() {
+    fn every_font_writes_turkish_and_cyrillic() {
         for f in Font::ALL {
+            for c in "ŞşĞğİıÇçÖöÜüЖжщЫёЇ·…'".chars() {
+                assert!(f.face().parsed().glyph_index(c).is_some(), "{f:?} {c}");
+            }
             let l = line("ŞĞİıçöü 86", Pen::Bundled(f), 100.0, 0.0);
             assert_eq!(l.glyphs.len(), 10, "{f:?}");
             assert!(
@@ -325,7 +338,7 @@ mod tests {
 
     #[test]
     fn long_names_fit() {
-        let pen = Pen::Bundled(Font::Barlow);
+        let pen = Pen::Bundled(Font::Headline);
         let l = fit("a very very long player name indeed", pen, 60.0, 0.0, 300.0);
         assert!(l.width <= 300.5 && l.width > 200.0, "{}", l.width);
         let l = fit("bob", pen, 60.0, 0.0, 300.0);
@@ -334,7 +347,7 @@ mod tests {
 
     #[test]
     fn letters_no_font_has_are_left_out() {
-        let l = line("a\u{F8FF}b\n", Pen::Bundled(Font::Tech), 40.0, 0.0);
+        let l = line("a\u{F8FF}b\n", Pen::Bundled(Font::Narrow), 40.0, 0.0);
         assert!(l.glyphs.len() >= 3);
     }
 }

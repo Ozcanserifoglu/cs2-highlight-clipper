@@ -1102,7 +1102,7 @@ mod tests {
     use super::*;
 
     fn item(enter: Motion) -> Item {
-        let l = line("ACE", Pen::Bundled(Font::Barlow), 60.0, 0.0);
+        let l = line("ACE", Pen::Bundled(Font::Headline), 60.0, 0.0);
         let look = super::super::looks::words(&l, 100.0, 100.0, Ink::flat([255; 3])).unwrap();
         Item {
             area: Area::new(100.0, 100.0 - l.cap, l.width, l.cap),

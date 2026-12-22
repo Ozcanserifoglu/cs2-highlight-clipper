@@ -148,7 +148,7 @@ export const faq = [
           this in a terminal and compare the two values:
         </p>
         <p>
-          <code>certutil -hashfile cs2clip-v0.9.1-windows-x64.exe SHA256</code>
+          <code>certutil -hashfile cs2clip-v0.10.0-windows-x64.exe SHA256</code>
         </p>
         <p>Put the name of the file you downloaded in place of the one above.</p>
       </>
@@ -179,12 +179,12 @@ export const faq = [
           closes it afterwards. Close CS2 first if it is already open, because a second copy cannot start.
         </p>
         <p>
-          Keep CS2 in fullscreen windowed or windowed mode on your main monitor, since that is the screen the app
-          records. You do not have to watch.
+          Keep CS2 in fullscreen windowed or windowed mode on your main monitor while it records. The app films that
+          window and its sound, so Discord and music stay out of the clip. You do not have to watch.
         </p>
         <p>
           The first time you record, the app downloads ffmpeg (about 200 MB), checks it against its published checksum
-          and keeps it in the app folder. Recordings have no sound yet.
+          and keeps it in the app folder.
         </p>
       </>
     ),

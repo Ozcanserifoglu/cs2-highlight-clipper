@@ -120,8 +120,8 @@ export default {
             The numbers fit 1080p sources, and this command leaves the sound out. Put the view that matters on top,
             because the apps cover the lower part. <a href="/">CS Clipper</a> is built to make this layout by itself.
             When a kill is good enough to film from both sides, it lines the two views up by tick and writes the
-            player's name, the moment and the score on them. Other kills get the blur layout. Its videos have no sound
-            for now.
+            player's name, the moment and the score on them. Other kills get the blur layout. The sound comes from
+            the killer's side.
           </p>
         </>
       ),

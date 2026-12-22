@@ -174,8 +174,8 @@ export default {
           <App>
             <p>
               CS Clipper is made to do this without the console. It reads the demo, ranks the clutches, multikills and
-              peeks, and records the ones you tick. Nothing runs while you play. The clips have no sound, so for
-              reactions and comms use a live recorder.
+              peeks, and records the ones you tick. Nothing runs while you play. The clips have the game's
+              sound and nothing you said, so for reactions and comms use a live recorder.
             </p>
           </App>
         </>

@@ -123,7 +123,7 @@ Each video carries a caption with the player, the moment and the score. The **Ov
 - A label when the video shows the victim's view.
 - A watermark: your text, your image or the CS Clipper logo, with its own position, size, opacity and animation. It can stand still, catch the light now and then, breathe, or change corners. It is off until you pick one, and it moves out of the caption's way.
 
-The app draws all of it itself, and ffmpeg lays it over the game, so the preview and the finished video match. The fonts are Barlow Condensed, Anton and Chakra Petch, which have Turkish letters; a name in another script takes those letters from a Windows font.
+The app draws all of it itself, and ffmpeg lays it over the game, so the preview and the finished video match. The fonts are Finlandica Headline and Sofia Sans Condensed, which have Turkish and Cyrillic letters; a name in another script takes those letters from a Windows font.
 
 For the command line, or to start from other defaults, the same settings go under `[finish]` in `clipper.toml`. What you pick on the Overlay page wins in the app.
 
@@ -341,7 +341,6 @@ CI (`.github/workflows/ci.yml`) runs rustfmt, clippy with warnings as errors and
 - The demo link format and its host. The app accepts any `http` or `https` link that Valve's reply carries.
 - Whether `spec_player` and `-netconport` still work in today's CS2.
 - A recording against the real game. The whole path is tested with a fake CS2 console and a test pattern in place of the screen. Whether `gfxcapture` gets the CS2 window in every window mode is open.
-- Sound from the real game.
 - Whether 2 s after `demo_gototick` is enough for the picture to settle before recording starts.
 - How far the `spotted` flag lags behind real sight. The 120 ms floor is a guess from one demo.
 - The app on Windows and macOS. It builds on Windows in CI, but nobody has used it there.

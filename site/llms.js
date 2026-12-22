@@ -10,7 +10,7 @@ export function llmsText(site, list) {
 
 > ${home.description}
 
-The app runs on Windows 10 and 11, on your own PC. It is free and open source under the MIT license, and it uploads no demos or clips. Clips have no sound yet, and CS2 has to stay on screen while it records. ${BRAND} is not affiliated with Valve.
+The app runs on Windows 10 and 11, on your own PC. It is free and open source under the MIT license, and it uploads no demos or clips. Clips come with CS2's own sound. CS2 has to stay on screen while it records. ${BRAND} is not affiliated with Valve.
 
 ## Site
 
