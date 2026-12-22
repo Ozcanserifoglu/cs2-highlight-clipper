@@ -81,3 +81,15 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+      # Bing and the other IndexNow engines learn about changed pages right away. Google reads the sitemap.
+      # A failure here never fails the deploy.
+      - name: tell IndexNow which pages changed today
+        continue-on-error: true
+        run: |
+          site=https://csclipper.com
+          key=6f7f8d517beca9a9a1cbdf64b6cd64b6
+          curl -fsS "$site/$key.txt" | grep -qx "$key"
+          urls=$(curl -fsS "$site/sitemap.xml" | grep -F "<lastmod>$(date -u +%F)" | sed -E 's/.*<loc>([^<]+).*/\1/' | jq -R . | jq -sc .)
+          [ "$urls" = "[]" ] && exit 0
+          jq -n --arg key "$key" --argjson urls "$urls" '{host: "csclipper.com", key: $key, urlList: $urls}' |
+            curl -fsS -H 'Content-Type: application/json; charset=utf-8' -d @- https://api.indexnow.org/indexnow
