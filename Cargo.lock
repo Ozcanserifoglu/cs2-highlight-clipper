@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "cs2-clipper"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "bzip2",
