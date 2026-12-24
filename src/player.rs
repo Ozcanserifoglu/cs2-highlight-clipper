@@ -31,7 +31,7 @@ pub fn parse_probe(json: &str) -> Result<Info> {
         let r = s[key].as_str()?;
         let (n, d) = r.split_once('/').unwrap_or((r, "1"));
         let (n, d): (f32, f32) = (n.parse().ok()?, d.parse().ok()?);
-        (d > 0.0 && n > 0.0).then(|| n / d)
+        (d > 0.0 && n > 0.0).then_some(n / d)
     };
     let seconds = v["format"]["duration"]
         .as_str()
