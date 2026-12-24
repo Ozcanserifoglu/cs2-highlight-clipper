@@ -1,5 +1,9 @@
 CS Clipper, <https://csclipper.com>.
 
+New in 0.13.1: side by side videos no longer sit in a black frame. Each view now fills the width of its half, about twice as large as before for a 4:3 or 5:4 game, and the two touch. Nothing of the game is cut off, so the kill feed stays whole; a blurred copy of the picture fills what is left above and below, and the captions stand there. **Redo the videos** on My clips changes the clips you already have.
+
+Also in 0.13.1: everything on the Overlay page and in Watch and cut stays in view. Picking a text watermark pushed the settings over the video and cut off their names, and in a small window **Save the cut** was below the edge. The sliders and small buttons in the editor also had the colour of what is behind them; you can see them now.
+
 New in 0.13.0: clips leave out the quiet time between kills. A 46 second clutch with two kills comes out at 15 seconds. The videos keep 4 seconds before each kill and 2 seconds after it, the sound stays in step, and side by side and vertical videos show each victim next to their own kill, where before the first victim stood frozen for the rest of the clip. To get the whole recording instead, turn off **Cut the quiet time between kills** in the Recording box on My matches. **Redo the videos** on My clips changes a clip you already have, either way.
 
 Also in 0.13.0: an outro. Two panels close over the end of the clip, the sound fades out and the CS Clipper logo comes in. It takes about two seconds and a montage gets it once. You can switch it off on the Overlay page.
