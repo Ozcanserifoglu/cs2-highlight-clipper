@@ -95,8 +95,8 @@ impl Stage {
         let boxes = match format {
             Format::Sequence => [Area::new(0.0, 0.0, 1920.0, 1080.0); 2],
             Format::SideBySide => [
-                Area::new(0.0, 270.0, 960.0, 540.0),
-                Area::new(960.0, 270.0, 960.0, 540.0),
+                Area::new(0.0, 180.0, 960.0, 720.0),
+                Area::new(960.0, 180.0, 960.0, 720.0),
             ],
             Format::Vertical => [
                 Area::new(0.0, 0.0, 1080.0, 960.0),
@@ -385,7 +385,21 @@ fn punch(kit: &mut Kit, w: &Words, o: &Overlay, accent: Rgb, max: f32) {
     let h = 62.0 * k;
     let lean = h * SLANT;
     let top = -14.0 * k;
-    let name = text::fit(&w.player, kit.pen(Font::Italic), 50.0 * k, 0.0, max * 0.7);
+    let extra = match (o.score, more.is_empty()) {
+        (true, true) => format!("{:.0}", w.score),
+        (true, false) => format!("{more}  ·  {:.0}", w.score),
+        (false, _) => more,
+    };
+    let extra = text::line(&extra, kit.pen(Font::Italic), 50.0 * k, 0.0);
+    // The name makes room for the box after it.
+    let room = max - extra.width - 2.0 * lean - 61.0 * k;
+    let name = text::fit(
+        &w.player,
+        kit.pen(Font::Italic),
+        50.0 * k,
+        0.0,
+        room.clamp(max * 0.2, max * 0.7),
+    );
     let wide = name.width + lean + 34.0 * k;
     let x = -10.0 * k;
     kit.panel(
@@ -398,13 +412,8 @@ fn punch(kit: &mut Kit, w: &Words, o: &Overlay, accent: Rgb, max: f32) {
     );
     let base = top + (h + name.cap) / 2.0;
     kit.words(&name, x + lean + 14.0 * k, base, Ink::flat(on(accent)), 3.0);
-    let extra = match (o.score, more.is_empty()) {
-        (true, true) => format!("{:.0}", w.score),
-        (true, false) => format!("{more}  ·  {:.0}", w.score),
-        (false, _) => more,
-    };
-    if !extra.is_empty() {
-        let l = text::line(&extra, kit.pen(Font::Italic), 50.0 * k, 0.0);
+    if extra.width > 0.0 {
+        let l = extra;
         let x = x + wide + 7.0 * k;
         kit.panel(
             x,
@@ -531,6 +540,9 @@ fn view_label(kit: &mut Kit, name: &str, what: &str, look: CaptionLook, accent: 
     );
 }
 
+/// Between the words over the views side by side and the side of their view.
+const EDGE: f32 = 28.0;
+
 /// The room captions and watermarks keep to: inside the game's picture, and
 /// on vertical videos clear of what TikTok, Shorts and Reels draw on top.
 fn safe(stage: &Stage) -> Area {
@@ -550,9 +562,9 @@ fn safe(stage: &Stage) -> Area {
                 .reduce(|a, b| a.union(&b))
                 .unwrap_or(Area::new(0.0, 0.0, stage.w, stage.h));
             Area {
-                l: all.l,
+                l: all.l + EDGE * k,
                 t: (all.t - 210.0 * k).max(20.0 * k),
-                r: all.r,
+                r: all.r - EDGE * k,
                 b: (all.b + 84.0 * k).min(stage.h - 20.0 * k),
             }
         }
@@ -587,13 +599,14 @@ fn caption(scene: &mut Scene, stage: &Stage, w: &Words, o: &Overlay, assets: &As
     let split = vertical && stage.views.get(1).is_some_and(|v| v.from <= 0.0);
     let beside = stage.format == Format::SideBySide;
     let area = safe(stage);
-    // Words have to be larger on a phone, and smaller over the two views.
+    // Words have to be larger on a phone, and Punch is taller than the strip
+    // over two 5:4 views.
     let k = one
         * size
-        * match stage.format {
-            Format::Sequence => 1.0,
-            Format::SideBySide => 1.0,
-            Format::Vertical => 1.22,
+        * match (stage.format, o.look) {
+            (Format::SideBySide, CaptionLook::Punch) => 0.8,
+            (Format::Sequence | Format::SideBySide, _) => 1.0,
+            (Format::Vertical, _) => 1.22,
         };
 
     // On its own it goes to the corner each format has free.
@@ -614,15 +627,20 @@ fn caption(scene: &mut Scene, stage: &Stage, w: &Words, o: &Overlay, assets: &As
             .first()
             .map_or(Area::new(0.0, 0.0, stage.w, stage.h), |v| v.picture),
         Format::SideBySide => Area {
+            l: area.l - EDGE * one,
             t: stage.views.first().map_or(0.0, |v| v.picture.t),
+            r: area.r + EDGE * one,
             b: stage.views.first().map_or(stage.h, |v| v.picture.b),
-            ..area
         },
         Format::Vertical => Area::new(0.0, area.t, stage.w, area.h()),
     };
     let seam = stage.h / 2.0;
     let mut kit = Kit::new(k, assets);
-    let max = area.w() * 0.94;
+    // On its own beside another view it keeps to the first one's side.
+    let max = match stage.views.first() {
+        Some(v) if lone && beside => v.picture.w().min(area.w() / 2.0) * 0.94,
+        _ => area.w() * 0.94,
+    };
     match o.look {
         CaptionLook::Slice => slice(&mut kit, w, o, accent, max),
         CaptionLook::Punch => punch(&mut kit, w, o, accent, max),
@@ -631,13 +649,17 @@ fn caption(scene: &mut Scene, stage: &Stage, w: &Words, o: &Overlay, assets: &As
         CaptionLook::Off => return,
     }
     let near = 26.0 * one;
+    // Over or under the views side by side: near them, in the middle of the
+    // strip when that is low, and never off the video.
+    let above = |top: f32, ih: f32| (top - ih - near).max((top - ih) / 2.0).max(0.0);
+    let below = |bottom: f32, ih: f32| stage.h - above(stage.h - bottom, ih) - ih;
     let item = kit.item(|iw, ih| {
         if o.look == CaptionLook::Bar {
             let top = matches!(place, Place::TopLeft | Place::Top | Place::TopRight);
             let y = match (stage.format, top) {
                 (Format::Vertical, _) if split => seam - ih / 2.0,
-                (Format::SideBySide, true) => strip.t - ih - near,
-                (Format::SideBySide, false) => strip.b + near,
+                (Format::SideBySide, true) => above(strip.t, ih),
+                (Format::SideBySide, false) => below(strip.b, ih),
                 (_, true) => strip.t,
                 (_, false) => strip.b - ih,
             };
@@ -647,7 +669,7 @@ fn caption(scene: &mut Scene, stage: &Stage, w: &Words, o: &Overlay, assets: &As
         // video just over the seam: both views stay clear.
         let (x, y) = put(place, &area, iw, ih);
         match () {
-            _ if lone && beside => (x, strip.t - ih - near),
+            _ if lone && beside => (x, above(strip.t, ih)),
             _ if lone && split && o.look == CaptionLook::Punch => (x, seam - ih / 2.0),
             _ if lone && split => (x, seam - ih - near),
             _ => (x, y),
@@ -691,7 +713,11 @@ fn caption(scene: &mut Scene, stage: &Stage, w: &Words, o: &Overlay, assets: &As
     }
     for v in stage.views.iter().skip(1) {
         let mut kit = Kit::new(k, assets);
-        let max = if beside { v.picture.w() } else { max };
+        let max = if beside {
+            v.picture.w() - 2.0 * EDGE * one
+        } else {
+            max
+        };
         view_label(&mut kit, &v.name, "VICTIM'S VIEW", o.look, second, max);
         let place = match stage.format {
             // One after another, the label takes the caption's corner.
@@ -712,7 +738,8 @@ fn caption(scene: &mut Scene, stage: &Stage, w: &Words, o: &Overlay, assets: &As
             let (x, tries) = match stage.format {
                 Format::SideBySide => {
                     let p = v.picture;
-                    (p.l, vec![p.t - ih - near, p.b + near, p.t + near])
+                    let tries = vec![above(p.t, ih), below(p.b, ih), p.t + near];
+                    (p.l + EDGE * one, tries)
                 }
                 Format::Vertical => (area.l, vec![seam + near]),
                 Format::Sequence => {
@@ -969,8 +996,8 @@ mod tests {
                 view("bob", Area::new(240.0, 0.0, 1440.0, 1080.0), 8.0, 15.0),
             ],
             Format::SideBySide => vec![
-                view("alice", Area::new(120.0, 270.0, 720.0, 540.0), 0.0, 8.0),
-                view("bob", Area::new(1080.0, 270.0, 720.0, 540.0), 0.0, 8.0),
+                view("alice", Area::new(0.0, 180.0, 960.0, 720.0), 0.0, 8.0),
+                view("bob", Area::new(960.0, 180.0, 960.0, 720.0), 0.0, 8.0),
             ],
             Format::Vertical => vec![
                 view("alice", Area::new(0.0, 0.0, 1080.0, 960.0), 0.0, 8.0),
@@ -1029,6 +1056,43 @@ mod tests {
                                 "{look:?} {f:?} {place:?}: {a:?} on {:?}",
                                 j.area
                             );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 5:4, 4:3 and 16:9 leave strips of different heights, and the caption
+    /// can be made larger than some of them.
+    #[test]
+    fn side_by_side_fits_every_shape_and_size() {
+        for tall in [768.0, 720.0, 540.0] {
+            let mut st = stage(Format::SideBySide);
+            let top = (1080.0 - tall) / 2.0;
+            for (i, v) in st.views.iter_mut().enumerate() {
+                v.picture = Area::new(960.0 * i as f32, top, 960.0, tall);
+            }
+            for look in CaptionLook::ALL {
+                for size in [60, 100, 130, 160] {
+                    let o = Overlay {
+                        look,
+                        size,
+                        ..Default::default()
+                    };
+                    let s = build(&st, &words(), &o, &Assets::default());
+                    let what = format!("{look:?} {size}% over {tall}");
+                    for (n, i) in s.items.iter().enumerate() {
+                        let a = i.area;
+                        assert!(a.t >= -1.0 && a.b <= st.h + 1.0, "{what}: {a:?}");
+                        assert!(
+                            look == CaptionLook::Bar || n > 0 || a.r <= 960.0,
+                            "{what}: {a:?}"
+                        );
+                        let clear = a.b <= top + 1.0 || a.t >= top + tall - 1.0;
+                        assert!(clear || size > 100, "{what} covers the game: {a:?}");
+                        for j in &s.items[n + 1..] {
+                            assert!(!a.touches(&j.area), "{what}: {a:?} on {:?}", j.area);
                         }
                     }
                 }

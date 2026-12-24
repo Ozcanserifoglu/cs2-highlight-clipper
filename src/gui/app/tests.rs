@@ -594,3 +594,122 @@ fn whole_clips_can_be_chosen() {
     assert!(!used(&h));
     assert_eq!(Account::load(home.path()).unwrap().cut, Some(false));
 }
+
+/// Everything on the page is inside the window, and `right`, the side panel's
+/// heading, starts after the picture ends.
+fn assert_fits(h: &Harness<'static, ClipperApp>, picture: &str, heading: &str, what: &str) {
+    let panel = h.get_by_label(heading).rect().left();
+    let picture = h.get_by_label(picture).rect();
+    assert!(picture.right() <= panel, "{what}: {picture:?} {panel}");
+    let window = h.ctx.content_rect();
+    for n in h.get_all_by(|n| n.label().is_some() || n.role() == Role::TextInput) {
+        let r = n.rect();
+        assert!(
+            r.left() >= window.left() && r.right() <= window.right() - 8.0,
+            "{what}: {:?} at {r:?}",
+            n.accesskit_node().label()
+        );
+    }
+    // The side panel's rows start where its heading does.
+    for l in ["Text", "Font", "Colour", "Position", "Opacity", "Then"] {
+        for n in h
+            .query_all_by_label(l)
+            .filter(|n| n.rect().left() > picture.right())
+        {
+            assert!(n.rect().left() >= panel - 0.5, "{what}: {l} {:?}", n.rect());
+        }
+    }
+}
+
+fn sized(home: &Path, size: egui::Vec2) -> Harness<'static, ClipperApp> {
+    Harness::builder()
+        .with_size(size)
+        .with_context_setup(crate::gui::theme::apply)
+        .build_ui_state(|ui, app: &mut ClipperApp| app.show(ui), matches_app(home))
+}
+
+/// The size the window opens with, and the smallest it can be made.
+const WINDOWS: [egui::Vec2; 2] = [egui::vec2(1360.0, 860.0), egui::vec2(980.0, 600.0)];
+
+#[test]
+fn overlay_page_fits_the_window() {
+    use cs2_clipper::overlay::Picture;
+    let home = tempfile::tempdir().unwrap();
+    for size in WINDOWS {
+        let mut h = sized(home.path(), size);
+        h.run_steps(3);
+        h.get_by_label("Overlay").click();
+        for p in Picture::ALL {
+            h.run_steps(3);
+            h.state_mut().overlay.overlay.watermark.picture = p;
+            h.run_steps(4);
+            assert_fits(
+                &h,
+                "Overlay preview",
+                "Watermark",
+                &format!("{p:?} {size:?}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn editor_fits_the_window() {
+    use cs2_clipper::overlay::Picture;
+    let Some(video) = test_video() else { return };
+    for size in WINDOWS {
+        let mut h = sized(video.path(), size);
+        h.run_steps(3);
+        h.get_by_label("My clips").click();
+        h.run_steps(3);
+        let file = video
+            .path()
+            .join("a_rather_long_name_for_a_video_of_a_player_with_a_long_name.mp4");
+        let tool = |n: &str| PathBuf::from(n);
+        let ed = crate::gui::editor::Editor::open(
+            &tool("ffmpeg"),
+            &tool("ffprobe"),
+            &file,
+            &Default::default(),
+            &h.ctx,
+        )
+        .unwrap();
+        h.state_mut().clips.editing = Some(ed);
+        h.run_steps(3);
+        h.get_by_label_contains("Add text").click();
+        for p in Picture::ALL {
+            h.run_steps(3);
+            h.state_mut().clips.editing.as_mut().unwrap().mark.picture = p;
+            h.run_steps(4);
+            let what = format!("{p:?} {size:?}");
+            assert_fits(&h, "Video preview", "Watermark", &what);
+            // Saving is in view, over the status bar.
+            let save = h
+                .get_by(|n| {
+                    n.role() == Role::Button && n.label().is_some_and(|l| l.contains("  Save "))
+                })
+                .rect();
+            assert!(save.bottom() < size.y - 40.0, "{what}: {save:?}");
+            assert!(h.get_by_label("Video preview").rect().height() > 100.0);
+        }
+    }
+}
+
+/// A folder with a short video, or None without ffmpeg.
+fn test_video() -> Option<tempfile::TempDir> {
+    let dir = tempfile::tempdir().unwrap();
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
+        .arg("testsrc2=s=640x360:d=1:r=30")
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .arg(
+            dir.path()
+                .join("a_rather_long_name_for_a_video_of_a_player_with_a_long_name.mp4"),
+        )
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("skipping: no ffmpeg");
+        return None;
+    }
+    Some(dir)
+}

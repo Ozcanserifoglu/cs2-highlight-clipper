@@ -543,7 +543,7 @@ fn paint_with(
 /// The name in front of a row of controls.
 fn name(ui: &mut egui::Ui, text: &str) {
     ui.allocate_ui_with_layout(
-        egui::vec2(60.0, 20.0),
+        egui::vec2(60.0, ui.spacing().interact_size.y),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.set_min_width(60.0);
@@ -563,6 +563,8 @@ fn pick<T: PartialEq>(ui: &mut egui::Ui, now: &mut T, value: T, label: &str) -> 
 fn percent(ui: &mut egui::Ui, label: &str, v: &mut u16, range: std::ops::RangeInclusive<u16>) {
     ui.horizontal(|ui| {
         name(ui, label);
+        // Beside a clip the page is as dark as the usual rail.
+        ui.visuals_mut().widgets.inactive.bg_fill = LINE;
         ui.add(egui::Slider::new(v, range).suffix("%"));
     });
 }
@@ -581,25 +583,37 @@ pub fn swatch(ui: &mut egui::Ui, name: &str, c: Rgb, on: bool) -> egui::Response
     resp.on_hover_text(name)
 }
 
-/// The offered colours and one of the user's own.
+/// The offered colours and one of the user's own, on one row.
 pub fn swatches(ui: &mut egui::Ui, now: &mut Rgb) -> bool {
     let before = *now;
-    ui.spacing_mut().item_spacing.x = 5.0;
+    let own = 30.0;
+    // Closer together where there is less room: beside a clip.
+    let n = COLORS.len() as f32;
+    let gap = (ui.available_width() - own - n * 22.0) / n;
+    ui.spacing_mut().item_spacing.x = gap.clamp(1.0, 5.0);
     for (name, c) in COLORS {
         if swatch(ui, name, c, *now == c).clicked() {
             *now = c;
         }
     }
+    ui.spacing_mut().interact_size.x = own;
     ui.color_edit_button_srgb(now)
         .on_hover_text("Any other colour");
     *now != before
 }
 
-fn colors(ui: &mut egui::Ui, label: &str, now: &mut Rgb) {
-    ui.horizontal(|ui| {
+/// A named row whose controls go on below each other when they do not fit.
+/// A row that is too wide pushes everything beside it out of view.
+fn row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal_top(|ui| {
         name(ui, label);
-        swatches(ui, now);
-    });
+        ui.horizontal_wrapped(add).inner
+    })
+    .inner
+}
+
+fn colors(ui: &mut egui::Ui, label: &str, now: &mut Rgb) {
+    row(ui, label, |ui| swatches(ui, now));
 }
 
 /// Every motion as a button. True when another one was picked.
@@ -617,8 +631,7 @@ pub fn motions(ui: &mut egui::Ui, label: &str, now: &mut Motion) -> bool {
 
 pub fn speeds(ui: &mut egui::Ui, now: &mut Speed) -> bool {
     let before = *now;
-    ui.horizontal(|ui| {
-        name(ui, "Speed");
+    row(ui, "Speed", |ui| {
         for s in Speed::ALL {
             pick(ui, now, s, s.label());
         }
@@ -651,10 +664,7 @@ pub fn mark_controls(ui: &mut egui::Ui, m: &mut Mark, problem: Option<&str>) {
                         .desired_width(f32::INFINITY),
                 );
             });
-            ui.horizontal(|ui| {
-                name(ui, "Font");
-                fonts(ui, &mut m.font);
-            });
+            row(ui, "Font", |ui| fonts(ui, &mut m.font));
             colors(ui, "Colour", &mut m.color);
         }
         Picture::Image => {
@@ -714,6 +724,7 @@ pub fn mark_controls(ui: &mut egui::Ui, m: &mut Mark, problem: Option<&str>) {
 
 pub fn fonts(ui: &mut egui::Ui, now: &mut Font) -> bool {
     let before = *now;
+    ui.spacing_mut().item_spacing.x = 3.0;
     for f in Font::ALL {
         pick(ui, now, f, f.label());
     }

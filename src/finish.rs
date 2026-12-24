@@ -128,12 +128,25 @@ pub struct Job {
 
 const FIT_1080P: &str =
     "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2";
-const FIT_HALF: &str =
-    "scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2";
 const CROP_HALF: &str = "crop=min(iw\\,ih*9/8):ih,scale=1080:960";
-const OVER_ITSELF: &str = "split[bg0][fg0];\
-    [bg0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=24:2[bg];\
-    [fg0]scale=1080:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2";
+
+/// The filter that cuts a view to its `game` and shows all of it on `w` by
+/// `h`, over a blurred copy of itself where it leaves room. `id` keeps its
+/// labels apart from those of the view beside it.
+fn over_itself(game: Area, (w, h): (u32, u32), id: &str) -> String {
+    let game = without_bars(game);
+    format!(
+        "crop=iw*{:.4}:ih*{:.4}:iw*{:.4}:ih*{:.4},split[{id}bg0][{id}fg0];\
+         [{id}bg0]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},\
+         boxblur=24:2[{id}bg];\
+         [{id}fg0]scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2[{id}fg];\
+         [{id}bg][{id}fg]overlay=(W-w)/2:(H-h)/2",
+        game.w(),
+        game.h(),
+        game.l,
+        game.t
+    )
+}
 
 /// Samples of sound to a frame of picture, at 48 kHz.
 const SAMPLES: u32 = 48_000 / FPS;
@@ -163,28 +176,20 @@ fn read(file: &str, from: u32, frames: u32) -> Vec<String> {
 }
 
 /// The filter that gives `piece` its place on the frame. `n` is its first
-/// input; a second one follows when there is a view beside it. `game` is the
-/// box the game fills in the view, as shares of it.
-fn piece_filter(p: &Piece, fmt: Format, n: usize, game: Area, out: &str) -> String {
+/// input; a second one follows when there is a view beside it.
+fn piece_filter(p: &Piece, fmt: Format, n: usize, views: &[Source], out: &str) -> String {
     let frames = p.frames;
     // Exactly as long as planned, whatever the file holds.
     let main = format!("[{n}:v]fps={FPS},tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}");
     let done = format!("setsar=1,format=yuv420p[{out}]");
-    let Some((_, starts)) = p.beside else {
-        return match fmt {
-            Format::Vertical => {
-                let game = without_bars(game);
-                let bars = format!(
-                    "crop=iw*{:.4}:ih*{:.4}:iw*{:.4}:ih*{:.4}",
-                    game.w(),
-                    game.h(),
-                    game.l,
-                    game.t
-                );
-                format!("{main},{bars},{OVER_ITSELF},{done}")
-            }
-            _ => format!("{main},{FIT_1080P},{done}"),
+    let game = views[p.view].game;
+    let Some((other, starts)) = p.beside else {
+        let fit = match fmt {
+            Format::Sequence => FIT_1080P.to_string(),
+            Format::SideBySide => over_itself(game, (1920, 1080), out),
+            Format::Vertical => over_itself(game, (1080, 1920), out),
         };
+        return format!("{main},{fit},{done}");
     };
     let late = (-starts).max(0);
     let beside = format!(
@@ -192,14 +197,21 @@ fn piece_filter(p: &Piece, fmt: Format, n: usize, game: Area, out: &str) -> Stri
          trim=end_frame={frames}",
         n + 1
     );
-    let (fit, stack) = match fmt {
-        Format::Vertical => (CROP_HALF, "vstack=inputs=2"),
-        _ => (FIT_HALF, "hstack=inputs=2,pad=1920:1080:0:270"),
+    let half = |game: Area, id: &str| match fmt {
+        Format::Vertical => CROP_HALF.to_string(),
+        // All of it, since the kill feed is at the edge of the picture.
+        _ => over_itself(game, (960, 1080), id),
+    };
+    let (a, b) = (format!("{out}a"), format!("{out}b"));
+    let (first, second) = (half(game, &a), half(views[other].game, &b));
+    let stack = match fmt {
+        Format::Vertical => "vstack",
+        _ => "hstack",
     };
     // Two pictures only stack when their pixels have the same shape.
     format!(
-        "{main},{fit},setsar=1[{out}a];{beside},{fit},setsar=1[{out}b];\
-         [{out}a][{out}b]{stack},{done}"
+        "{main},{first},setsar=1[{a}];{beside},{second},setsar=1[{b}];\
+         [{a}][{b}]{stack}=inputs=2,{done}"
     )
 }
 
@@ -220,13 +232,7 @@ fn job(
     let mut inputs = 0;
     for (i, p) in take.pieces.iter().enumerate() {
         args.extend(read(file(p.view), p.from, p.frames));
-        filter.push_str(&piece_filter(
-            p,
-            fmt,
-            inputs,
-            views[p.view].game,
-            &format!("p{i}"),
-        ));
+        filter.push_str(&piece_filter(p, fmt, inputs, views, &format!("p{i}")));
         filter.push(';');
         inputs += 1;
         if let Some((view, starts)) = p.beside {
@@ -540,6 +546,14 @@ fn stage(clip: &RecordedClip, fmt: Format, take: &Take, views: &[Source]) -> loo
         landed(v, (k, k), at, cell)
     };
     let whole = Area::new(0.0, 0.0, w, h);
+    // Cut to the game, as [`over_itself`] does.
+    let game_only = |v: &Source, cell: Area| {
+        let game = without_bars(v.game);
+        let (gw, gh) = (game.w() * v.w, game.h() * v.h);
+        let k = (cell.w() / gw).min(cell.h() / gh);
+        let (x, y) = cell.centre();
+        Area::new(x - gw * k / 2.0, y - gh * k / 2.0, gw * k, gh * k)
+    };
     let half = |v: &Source, x: f32| match fmt {
         Format::Vertical => {
             let cell = Area::new(0.0, 960.0 * x, 1080.0, 960.0);
@@ -547,7 +561,7 @@ fn stage(clip: &RecordedClip, fmt: Format, take: &Take, views: &[Source]) -> loo
             let k = (1080.0 / crop, 960.0 / v.h);
             landed(v, k, (-(v.w - crop) / 2.0 * k.0, cell.t), cell)
         }
-        _ => fit(v, Area::new(960.0 * x, 270.0, 960.0, 540.0)),
+        _ => game_only(v, Area::new(960.0 * x, 0.0, 960.0, h)),
     };
     let seconds = |frames: u32| frames as f32 / FPS as f32;
     let shown = |view: usize, picture: Area, from: u32, to: u32| looks::Shown {
@@ -567,13 +581,7 @@ fn stage(clip: &RecordedClip, fmt: Format, take: &Take, views: &[Source]) -> loo
         let v = &views[first.view];
         let picture = match first.beside {
             Some(_) => half(v, 0.0),
-            None if fmt == Format::Vertical => {
-                // Cut to the game, as wide as the video.
-                let game = without_bars(v.game);
-                let tall = game.h() * v.h * w / (game.w() * v.w);
-                Area::new(0.0, (h - tall) / 2.0, w, tall)
-            }
-            None => fit(v, whole),
+            None => game_only(v, whole),
         };
         out.push(shown(first.view, picture, 0, total));
     }
@@ -932,7 +940,13 @@ mod tests {
         assert_eq!((st.views[1].from, st.views[1].to), (8.0, 16.0));
         let st = plain_stage(&c, Format::SideBySide);
         assert_eq!(st.seconds, 8.0);
-        assert_eq!(st.views[1].picture, Area::new(1080.0, 270.0, 720.0, 540.0));
+        // Without its black bars each is as wide as its half.
+        for (i, v) in st.views.iter().enumerate() {
+            let p = v.picture;
+            let near = |a: f32, b: f32, by: f32| (a - b).abs() < by;
+            assert!(near(p.l, 960.0 * i as f32, 0.1) && near(p.w(), 960.0, 0.1));
+            assert!(near(p.h(), 720.0, 8.0) && near(p.centre().1, 540.0, 0.1));
+        }
         let st = plain_stage(&c, Format::Vertical);
         assert_eq!(st.views[1].picture, Area::new(0.0, 960.0, 1080.0, 960.0));
         // Alone it is as wide as the video, without its black bars.

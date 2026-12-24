@@ -304,10 +304,8 @@ impl Editor {
             {
                 action = Action::Close;
             }
-            ui.label(theme::head(
-                self.video.file_name().unwrap_or_default().to_string_lossy(),
-                22.0,
-            ));
+            let file = self.video.file_name().unwrap_or_default();
+            ui.add(egui::Label::new(theme::head(file.to_string_lossy(), 22.0)).truncate());
         });
         ui.add_space(8.0);
 
@@ -328,21 +326,33 @@ impl Editor {
                         mark_controls(ui, &mut self.mark, self.problem.as_deref());
                     });
             });
+        // The controls take the height they need, more when their rows wrap,
+        // and the picture what is left.
+        let beside_text = egui::Frame::new().inner_margin(egui::Margin {
+            right: 14,
+            ..Default::default()
+        });
+        egui::Panel::bottom("editor_controls")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(beside_text)
+            .show(ui, |ui| self.playback(ui, &ctx));
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.main(ui, &ctx));
+            .frame(beside_text)
+            .show(ui, |ui| {
+                // As large as fits, with the text on it.
+                let aspect = self.decoder.width as f32 / self.decoder.height.max(1) as f32;
+                let room = ui.available_size();
+                let h = room.y.min(room.x / aspect).max(1.0);
+                let size = egui::vec2(h * aspect, h);
+                ui.vertical_centered(|ui| self.picture(ui, size));
+            });
         action
     }
 
-    fn main(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        // The picture, as large as fits, with the text on it.
-        let aspect = self.decoder.width as f32 / self.decoder.height.max(1) as f32;
-        let room = ui.available_size() - egui::vec2(0.0, 190.0);
-        let h = room.y.max(120.0).min(room.x / aspect);
-        let size = egui::vec2(h * aspect, h);
-        ui.vertical_centered(|ui| self.picture(ui, size));
+    /// Everything under the picture: play, the timeline, the cut and saving.
+    fn playback(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.add_space(8.0);
-
         // Playhead.
         let seconds = self.info.seconds.max(0.01);
         ui.horizontal(|ui| {
@@ -436,7 +446,7 @@ impl Editor {
             }
         });
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let whole = self.cut_from <= 0.01 && self.cut_to >= seconds - 0.01;
             let busy = self.saving.is_some();
             let text = self.layers.iter().any(|l| !l.text.trim().is_empty());
@@ -465,17 +475,15 @@ impl Editor {
                 ui.spinner();
                 ui.label(RichText::new("Saving…").color(MUTED));
             }
-            if let Some((m, err)) = &self.message {
-                ui.label(RichText::new(m).color(if *err { RED } else { MUTED }));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new("The original stays as it is.")
-                        .small()
-                        .color(MUTED),
-                );
-            });
+            ui.label(
+                RichText::new("The original stays as it is.")
+                    .small()
+                    .color(MUTED),
+            );
         });
+        if let Some((m, err)) = &self.message {
+            ui.label(RichText::new(m).color(if *err { RED } else { MUTED }));
+        }
     }
 
     /// The time to draw the overlay at: the playhead, or a moment further on
@@ -698,6 +706,8 @@ impl Editor {
             let inner = frame
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    // A selected card has the colour buttons usually have.
+                    ui.visuals_mut().widgets.inactive.weak_bg_fill = LINE;
                     let l = &mut self.layers[i];
                     let words = ui.label(RichText::new("Words").small().color(MUTED));
                     let field = ui
@@ -709,7 +719,7 @@ impl Editor {
                         .labelled_by(words.id);
                     let mut touched = field.has_focus() || field.changed();
                     ui.horizontal(|ui| touched |= swatches(ui, &mut l.color));
-                    ui.horizontal(|ui| touched |= fonts(ui, &mut l.font));
+                    ui.horizontal_wrapped(|ui| touched |= fonts(ui, &mut l.font));
                     ui.horizontal_wrapped(|ui| {
                         for b in Backing::ALL {
                             let on = l.backing == b;

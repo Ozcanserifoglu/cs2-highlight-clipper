@@ -113,7 +113,7 @@ For each moment you get:
 | File | What it is |
 |---|---|
 | `<moment>.mp4` | 1920x1080, the killer's view and then each victim's |
-| `<moment>_side_by_side.mp4` | Killer left, victim right, lined up by tick so both show the same instant. With several kills the right side changes to the next victim; for a kill without a victim's view the killer gets the whole picture |
+| `<moment>_side_by_side.mp4` | Killer left, victim right, lined up by tick so both show the same instant. With several kills the right side changes to the next victim; for a kill without a victim's view the killer gets the whole picture. Each view fills the width of its half and nothing of the game is cut off; a blurred copy of it fills what is left above and below |
 | `<moment>_vertical.mp4` | 1080x1920. Killer on top and victim below, or the killer's view over a blurred copy of itself when there is no victim |
 
 ### The caption, the watermark and the outro
