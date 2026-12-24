@@ -67,6 +67,8 @@ pub struct Editor {
     assets_for: String,
     problem: Option<String>,
     drawn: Drawn,
+    /// Of what is under the picture, as last drawn.
+    controls_height: f32,
 }
 
 struct Trying {
@@ -134,6 +136,7 @@ impl Editor {
             assets_for: String::new(),
             problem: None,
             drawn: Drawn::default(),
+            controls_height: 0.0,
         })
     }
 
@@ -332,11 +335,18 @@ impl Editor {
             right: 14,
             ..Default::default()
         });
-        egui::Panel::bottom("editor_controls")
+        let controls = egui::Panel::bottom("editor_controls")
             .resizable(false)
             .show_separator_line(false)
             .frame(beside_text)
             .show(ui, |ui| self.playback(ui, &ctx));
+        // A panel gets the height of its last frame. Draw again before anyone
+        // sees the controls, or clicks them, in the wrong place.
+        let height = controls.response.rect.height();
+        if (height - self.controls_height).abs() > 0.5 {
+            self.controls_height = height;
+            ctx.request_discard("the editor's controls changed height");
+        }
         egui::CentralPanel::default()
             .frame(beside_text)
             .show(ui, |ui| {

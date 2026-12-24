@@ -420,7 +420,7 @@ fn editor_plays_and_saves_a_cut() {
     let on_path = |n: &str| {
         std::env::var_os("PATH").and_then(|p| {
             std::env::split_paths(&p)
-                .map(|d| d.join(n))
+                .map(|d| d.join(format!("{n}{}", std::env::consts::EXE_SUFFIX)))
                 .find(|p| p.is_file())
         })
     };
@@ -675,7 +675,12 @@ fn editor_fits_the_window() {
         )
         .unwrap();
         h.state_mut().clips.editing = Some(ed);
+        // The controls are in their place from the first frame on.
+        h.step();
+        let play = |h: &Harness<'static, ClipperApp>| h.get_by_label_contains("  Play").rect();
+        let first = play(&h);
         h.run_steps(3);
+        assert_eq!(first, play(&h), "{size:?}");
         h.get_by_label_contains("Add text").click();
         for p in Picture::ALL {
             h.run_steps(3);
