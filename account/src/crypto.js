@@ -28,3 +28,23 @@ export function randomToken() {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   return toBase64(bytes).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
+
+const sealKey = (keyB64) =>
+  crypto.subtle.importKey("raw", fromBase64(keyB64), { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+
+/** Encrypt for one player: another player's id cannot open it. */
+export async function seal(keyB64, userId, s) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const algorithm = { name: "AES-GCM", iv, additionalData: text.encode(userId) };
+  const sealed = new Uint8Array(await crypto.subtle.encrypt(algorithm, await sealKey(keyB64), text.encode(s)));
+  let out = String.fromCharCode(...iv);
+  for (const b of sealed) out += String.fromCharCode(b);
+  return btoa(out);
+}
+
+/** The text again. Fails when the key, the player or the data is not the same. */
+export async function open(keyB64, userId, sealed) {
+  const bytes = fromBase64(sealed);
+  const algorithm = { name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: text.encode(userId) };
+  return new TextDecoder().decode(await crypto.subtle.decrypt(algorithm, await sealKey(keyB64), bytes.slice(12)));
+}

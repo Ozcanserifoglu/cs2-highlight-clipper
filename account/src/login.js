@@ -1,4 +1,5 @@
 import { hmacHex, randomCode, randomToken, sha256Hex } from "./crypto.js";
+import { NEWS_TEXT, readSettings } from "./data.js";
 import { ApiError } from "./error.js";
 import { sendCode } from "./mail.js";
 
@@ -8,9 +9,6 @@ const DAY = 24 * HOUR;
 const CODE_LIVES = 10 * MINUTE;
 const CODES_AN_HOUR = 5;
 const TRIES = 5;
-
-/** Which text next to the news box the player agreed to. */
-export const NEWS_TEXT = "2026-12";
 
 /** The address as it is stored, or null when it is none. */
 export function cleanEmail(input) {
@@ -95,7 +93,9 @@ export async function login(env, input, now) {
   await env.DB.prepare("INSERT INTO sessions (token_hash, user_id, created_at, used_at) VALUES (?1, ?2, ?3, ?3)")
     .bind(await sha256Hex(token), user.id, now)
     .run();
-  return { token, email, news: user.news_at !== null, revision: 0, settings: null };
+  // Settings that cannot be read must not keep the player out.
+  const { revision, settings } = await readSettings(env, user.id);
+  return { token, email, news: user.news_at !== null, revision, settings };
 }
 
 async function tokenHash(request) {

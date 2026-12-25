@@ -4,6 +4,7 @@
 // See README.md for the requests and for what is stored. Nothing here may
 // log an address, a code, a token or a player's settings.
 
+import { deleteAccount, readSettings, setNews, writeSettings } from "./data.js";
 import { ApiError } from "./error.js";
 import { login, logout, requestCode, sessionUser } from "./login.js";
 
@@ -45,8 +46,19 @@ const routes = {
   "POST /v1/logout": (request, env) => logout(env, request),
   "GET /v1/settings": async (request, env, now) => {
     const user = await sessionUser(env, request, now);
-    return { revision: 0, settings: null, news: user.news_at !== null };
+    const { revision, settings, unreadable } = await readSettings(env, user.id);
+    if (unreadable) throw new ApiError(500, "settings_unreadable");
+    return { revision, settings, news: user.news_at !== null };
   },
+  "PUT /v1/settings": async (request, env, now) => {
+    const user = await sessionUser(env, request, now);
+    return writeSettings(env, user.id, (await readBody(request)).settings, now);
+  },
+  "PUT /v1/news": async (request, env, now) => {
+    const user = await sessionUser(env, request, now);
+    return setNews(env, user.id, (await readBody(request)).news, now);
+  },
+  "DELETE /v1/account": async (request, env, now) => deleteAccount(env, await sessionUser(env, request, now)),
 };
 
 export default {
