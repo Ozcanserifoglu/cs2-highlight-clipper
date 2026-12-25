@@ -5,7 +5,7 @@
 // log an address, a code, a token or a player's settings.
 
 import { ApiError } from "./error.js";
-import { requestCode } from "./login.js";
+import { login, logout, requestCode, sessionUser } from "./login.js";
 
 function reply(status, body) {
   return new Response(JSON.stringify(body), {
@@ -37,6 +37,15 @@ const routes = {
   "POST /v1/code": async (request, env, now) => {
     await limitAddress(env, request);
     return requestCode(env, (await readBody(request)).email, now);
+  },
+  "POST /v1/login": async (request, env, now) => {
+    await limitAddress(env, request);
+    return login(env, await readBody(request), now);
+  },
+  "POST /v1/logout": (request, env) => logout(env, request),
+  "GET /v1/settings": async (request, env, now) => {
+    const user = await sessionUser(env, request, now);
+    return { revision: 0, settings: null, news: user.news_at !== null };
   },
 };
 

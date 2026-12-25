@@ -56,3 +56,11 @@ export async function start() {
   s.db = (await worker.getEnv()).DB;
   return s;
 }
+
+/** Ask for a code and sign in with it. Gives the answer of /v1/login. */
+export async function signIn(s, email, news = false) {
+  // A second sign in would have to wait a minute for its code.
+  await s.db.prepare("DELETE FROM codes").run();
+  await s.call("POST", "/v1/code", { body: { email } });
+  return s.call("POST", "/v1/login", { body: { email, code: s.code(), news } });
+}

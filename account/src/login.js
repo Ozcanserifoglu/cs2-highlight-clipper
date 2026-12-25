@@ -1,11 +1,16 @@
-import { hmacHex, randomCode } from "./crypto.js";
+import { hmacHex, randomCode, randomToken, sha256Hex } from "./crypto.js";
 import { ApiError } from "./error.js";
 import { sendCode } from "./mail.js";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 const CODE_LIVES = 10 * MINUTE;
 const CODES_AN_HOUR = 5;
+const TRIES = 5;
+
+/** Which text next to the news box the player agreed to. */
+export const NEWS_TEXT = "2026-12";
 
 /** The address as it is stored, or null when it is none. */
 export function cleanEmail(input) {
@@ -45,5 +50,80 @@ export async function requestCode(env, input, now) {
     await env.DB.prepare("DELETE FROM codes WHERE id = ?1").bind(row.id).run();
     throw sent === "full" ? new ApiError(503, "mail_full") : new ApiError(502, "mail_failed");
   }
+  return { ok: true };
+}
+
+/** Spend the newest code of `email`. False when it is wrong, old or used up. */
+async function spendCode(env, email, code, now) {
+  // The try is counted before the code is compared, so tries at the same
+  // moment cannot get past the limit.
+  const row = await env.DB.prepare(
+    `UPDATE codes SET tries = tries + 1
+      WHERE id = (SELECT id FROM codes WHERE email = ?1 ORDER BY id DESC LIMIT 1)
+        AND used = 0 AND tries < ?2 AND expires_at > ?3
+     RETURNING id, code_hash`,
+  )
+    .bind(email, TRIES, now)
+    .first();
+  if (!row || row.code_hash !== (await codeHash(env, email, code))) return false;
+  // Of two right answers at once, only the first still finds it unused.
+  const spent = await env.DB.prepare("UPDATE codes SET used = 1 WHERE id = ?1 AND used = 0 RETURNING id")
+    .bind(row.id)
+    .first();
+  return spent !== null;
+}
+
+/** Sign in, making the account when the address has none. */
+export async function login(env, input, now) {
+  const email = cleanEmail(input.email);
+  const code = typeof input.code === "string" ? input.code.trim() : "";
+  if (!email || !/^\d{6}$/.test(code) || !(await spendCode(env, email, code, now))) {
+    throw new ApiError(401, "wrong_code");
+  }
+  const news = input.news === true;
+  // Agreeing earlier stays agreed; an empty box here does not take it back.
+  const user = await env.DB.prepare(
+    `INSERT INTO users (id, email, created_at, news_at, news_text) VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT (email) DO UPDATE SET
+       news_text = CASE WHEN news_at IS NULL THEN excluded.news_text ELSE news_text END,
+       news_at = coalesce(news_at, excluded.news_at)
+     RETURNING id, news_at`,
+  )
+    .bind(crypto.randomUUID(), email, now, news ? now : null, news ? NEWS_TEXT : null)
+    .first();
+  const token = randomToken();
+  await env.DB.prepare("INSERT INTO sessions (token_hash, user_id, created_at, used_at) VALUES (?1, ?2, ?3, ?3)")
+    .bind(await sha256Hex(token), user.id, now)
+    .run();
+  return { token, email, news: user.news_at !== null, revision: 0, settings: null };
+}
+
+async function tokenHash(request) {
+  const token = (request.headers.get("Authorization") ?? "").match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
+  if (!token) throw new ApiError(401, "signed_out");
+  return sha256Hex(token);
+}
+
+/** Whose request this is. */
+export async function sessionUser(env, request, now) {
+  const hash = await tokenHash(request);
+  const row = await env.DB.prepare(
+    `SELECT users.id, users.email, users.news_at, sessions.used_at
+       FROM sessions JOIN users ON users.id = sessions.user_id WHERE token_hash = ?1`,
+  )
+    .bind(hash)
+    .first();
+  if (!row) throw new ApiError(401, "signed_out");
+  if (now - row.used_at > DAY) {
+    await env.DB.prepare("UPDATE sessions SET used_at = ?2 WHERE token_hash = ?1").bind(hash, now).run();
+  }
+  return { id: row.id, email: row.email, news_at: row.news_at };
+}
+
+export async function logout(env, request) {
+  const gone = await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?1 RETURNING user_id")
+    .bind(await tokenHash(request))
+    .first();
+  if (!gone) throw new ApiError(401, "signed_out");
   return { ok: true };
 }
