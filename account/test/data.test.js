@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
+import { writeSettings } from "../src/data.js";
 import { signIn, start } from "./helpers.js";
 
 let s;
@@ -104,6 +105,16 @@ test("deleting the account leaves no row of it", async () => {
   assert.equal((await get(two)).status, 401);
   const fresh = (await signIn(s, "a@example.com")).json;
   assert.deepEqual([fresh.revision, fresh.settings, fresh.news], [0, null, false]);
+});
+
+test("a save that overlaps deleting the account leaves nothing", async () => {
+  await tokenOf("a@example.com");
+  const [user] = await s.rows("SELECT id FROM users");
+  // The save has already checked the session when the account goes.
+  await s.db.prepare("DELETE FROM users").run();
+  const env = { DB: s.db, SETTINGS_KEY: Buffer.alloc(32, 2).toString("base64") };
+  await assert.rejects(writeSettings(env, user.id, mine, Date.now()), { status: 401, code: "signed_out" });
+  assert.equal((await s.rows("SELECT * FROM settings")).length, 0);
 });
 
 test("nothing works signed out", async () => {

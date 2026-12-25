@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
-import { start } from "./helpers.js";
+import { signIn, start } from "./helpers.js";
 
 let s;
 before(async () => (s = await start()));
@@ -91,6 +91,39 @@ test("a bad address is refused", async () => {
     assert.deepEqual(r.json, { error: "bad_email" });
   }
   assert.equal(s.mails.length, 0);
+});
+
+test("one mailbox cannot be written as another address", async () => {
+  for (const email of [
+    "x1<victim@example.com>",
+    "victim@example.com,",
+    "victim@example.com.",
+    '"victim"@example.com',
+    "victim(1)@example.com",
+    "victim\u0000@example.com",
+    "victim\u200b@example.com",
+    "victim\ud800@example.com",
+    "victim@\uff45xample.com",
+  ]) {
+    const r = await ask(email);
+    assert.equal(r.status, 400, JSON.stringify(email));
+    assert.deepEqual(r.json, { error: "bad_email" });
+  }
+  assert.equal(s.mails.length, 0);
+  for (const email of ["first.last+tag@mail.example.co.uk", "o'neil_1@ex-ample.com"]) {
+    assert.equal((await ask(email)).status, 200, email);
+  }
+});
+
+test("the answer does not say whether the address has an account", async () => {
+  await signIn(s, "a@example.com");
+  await s.db.prepare("DELETE FROM codes").run();
+  const known = await ask("a@example.com");
+  const unknown = await ask("b@example.com");
+  assert.deepEqual([known.status, known.text], [unknown.status, unknown.text]);
+  const knownAgain = await ask("a@example.com");
+  const unknownAgain = await ask("b@example.com");
+  assert.deepEqual([knownAgain.status, knownAgain.text], [unknownAgain.status, unknownAgain.text]);
 });
 
 test("one address on the network cannot ask without end", async () => {

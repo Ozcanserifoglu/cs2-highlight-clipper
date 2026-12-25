@@ -10,11 +10,16 @@ const CODE_LIVES = 10 * MINUTE;
 const CODES_AN_HOUR = 5;
 const TRIES = 5;
 
+// Plain addresses only. Forms like "name <a@b.c>", a dot at the end or letters
+// that only look like ASCII could reach one mailbox under many names, and so
+// get past the limit on codes.
+const ADDRESS = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+
 /** The address as it is stored, or null when it is none. */
 export function cleanEmail(input) {
   if (typeof input !== "string") return null;
   const email = input.trim().toLowerCase();
-  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
+  return email.length <= 254 && ADDRESS.test(email) ? email : null;
 }
 
 const codeHash = (env, email, code) => hmacHex(env.CODE_KEY, `${email}:${code}`);

@@ -52,6 +52,11 @@ jobs:
         if: steps.check.outputs.skip != 'true'
         with:
           node-version: 22
+      # On its own, so that no package's install script sees the secrets.
+      - name: install
+        if: steps.check.outputs.skip != 'true'
+        working-directory: account
+        run: npm ci
       - name: deploy
         if: steps.check.outputs.skip != 'true'
         working-directory: account
@@ -62,7 +67,6 @@ jobs:
           CODE_KEY: ${{ secrets.CODE_KEY }}
           SETTINGS_KEY: ${{ secrets.SETTINGS_KEY }}
         run: |
-          npm ci
           npx wrangler d1 migrations apply DB --remote
           npx wrangler deploy
           # Leave a key set in the dashboard alone when there is no secret here.

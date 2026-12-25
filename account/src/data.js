@@ -25,14 +25,18 @@ export async function writeSettings(env, userId, settings, now) {
   }
   const json = JSON.stringify(settings);
   if (new TextEncoder().encode(json).length > MAX_SETTINGS) throw new ApiError(413, "too_large");
+  // The account can be deleted while this request is under way, and nothing
+  // of it may come back.
   const row = await env.DB.prepare(
-    `INSERT INTO settings (user_id, revision, data, updated_at) VALUES (?1, 1, ?2, ?3)
+    `INSERT INTO settings (user_id, revision, data, updated_at)
+     SELECT ?1, 1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1)
      ON CONFLICT (user_id) DO UPDATE SET
        revision = revision + 1, data = excluded.data, updated_at = excluded.updated_at
      RETURNING revision`,
   )
     .bind(userId, await seal(env.SETTINGS_KEY, userId, json), now)
     .first();
+  if (!row) throw new ApiError(401, "signed_out");
   return { revision: row.revision };
 }
 
