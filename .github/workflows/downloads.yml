@@ -1,0 +1,67 @@
+name: downloads
+
+# GitHub only keeps a running total of each file's downloads. This writes the
+# totals down once a day, in downloads.csv on the download-stats branch: one
+# row per release, with the counts so far. The in-app updater fetches the
+# .sha256 file along with the .exe, so exe minus sha256 is roughly the number
+# of downloads that were not updates.
+on:
+  schedule:
+    # 20:37 UTC, late enough to cover most of the day and early enough that
+    # a delayed start still falls on the same date.
+    - cron: "37 20 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: downloads
+  cancel-in-progress: false
+
+jobs:
+  count:
+    # A fork has no downloads of its own to count.
+    if: github.repository == 'Ozcanserifoglu/cs2-highlight-clipper'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: add today's counts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: download-stats
+        run: |
+          day=$(date -u +%F)
+          rows=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '
+            def count(suffix): [.assets[] | select(.name | endswith(suffix)) | .download_count] | add // 0;
+            .[] | select(.draft | not) | select(.assets | length > 0)
+            | "\(.tag_name),\(count(".exe")),\(count(".sha256"))"')
+          if [ -z "$rows" ]; then
+            echo "GitHub listed no release files, leaving the counts alone" >&2
+            exit 1
+          fi
+
+          # The branch holds nothing but the CSV and starts on the first run.
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+            git fetch --depth 1 origin "$BRANCH"
+            git switch -C "$BRANCH" FETCH_HEAD
+          else
+            git switch --orphan "$BRANCH"
+            echo "date,tag,exe,sha256" > downloads.csv
+          fi
+
+          # A second run on the same day replaces that day's rows.
+          { grep -v "^$day," downloads.csv; sed "s/^/$day,/" <<< "$rows"; } > "$RUNNER_TEMP/downloads.csv"
+          mv "$RUNNER_TEMP/downloads.csv" downloads.csv
+
+          git add downloads.csv
+          if git diff --cached --quiet; then
+            echo "nothing changed since the last run today"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "download counts for $day"
+          git push origin "$BRANCH"
