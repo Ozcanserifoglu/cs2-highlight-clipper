@@ -1,0 +1,25 @@
+name = "csclipper-account"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+[[routes]]
+pattern = "account.csclipper.com"
+custom_domain = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "csclipper-account"
+# Filled in when the database is created. See README.md.
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[[ratelimits]]
+name = "IP_LIMIT"
+namespace_id = "7301"
+
+  [ratelimits.simple]
+  limit = 20
+  period = 60
+
+# Secrets, set with `wrangler secret put` or by the deploy workflow:
+# RESEND_API_KEY, and CODE_KEY and SETTINGS_KEY (32 random bytes each, as base64).
