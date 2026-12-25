@@ -129,7 +129,6 @@ test("the answer does not say whether the address has an account", async () => {
 test("one address on the network cannot ask without end", async () => {
   const answers = [];
   for (let i = 0; i < 30; i++) answers.push(await ask(`p${i}@example.com`, { ip: "192.0.2.1" }));
-  assert.equal(answers[0].status, 200);
-  assert.equal(answers.at(-1).status, 429);
-  assert.deepEqual(answers.at(-1).json, { error: "too_many" });
+  assert.deepEqual(answers.map((r) => r.status), [...Array(20).fill(200), ...Array(10).fill(429)]);
+  assert.equal(s.mails.length, 20);
 });

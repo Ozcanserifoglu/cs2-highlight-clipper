@@ -133,6 +133,7 @@ Steam relay'inden ayrı bir Cloudflare Worker (`account/`) ve bir D1 veritabanı
 |---|---|
 | `users` | kimlik, e-posta, açılış zamanı, duyuru izninin zamanı ve onaylanan metnin sürümü |
 | `codes` | e-posta, kodun HMAC özeti, son geçerlilik, deneme sayısı |
+| `sends` | gönderilen her kod için zaman ve isteyen ağın HMAC özeti; bir gün sonra silinir |
 | `sessions` | anahtarın özeti, kullanıcı, son kullanım |
 | `settings` | kullanıcı, sürüm numarası, AES-GCM ile şifreli ayarlar |
 
@@ -146,7 +147,7 @@ Steam relay'inden ayrı bir Cloudflare Worker (`account/`) ve bir D1 veritabanı
 | `DELETE /v1/account` | Hesaba ait her satırı siler |
 
 - Şifreleme ve HMAC anahtarları Worker secret'ıdır. Veritabanı tek başına sızarsa Steam kodları okunamaz.
-- Sınırlar: adres başına dakikada 1, saatte 5 kod (D1'de sayılır); IP başına ayrıca Workers hız sınırı.
+- Sınırlar: adres başına dakikada 1, saatte 5 kod; ağ başına günde 20 kod (D1'de sayılır). IP başına ayrıca Workers hız sınırı. Günlük sınır, tek kişinin 100 maillik günlük kotayı bitirmesini zorlaştırmak içindir. IP adresinin kendisi saklanmaz.
 - E-posta, kod, Steam ID ve maç kodu hiçbir zaman loglanmaz.
 
 **Mail servisi**

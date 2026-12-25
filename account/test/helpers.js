@@ -32,8 +32,10 @@ export async function start() {
     /** The code in the newest mail. */
     code: () => s.mails.at(-1).text.match(/\b\d{6}\b/)[0],
     logs: () => JSON.stringify(server.getLogs()),
+    /** Run what the worker does every hour. */
+    tick: () => worker.scheduled({ cron: "0 * * * *" }),
     async clear() {
-      for (const t of ["users", "codes", "sessions", "settings"]) await s.db.prepare(`DELETE FROM ${t}`).run();
+      for (const t of ["users", "codes", "sessions", "settings", "sends"]) await s.db.prepare(`DELETE FROM ${t}`).run();
       s.mails.length = 0;
       s.mailStatus = 200;
     },

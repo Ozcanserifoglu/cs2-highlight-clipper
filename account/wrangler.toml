@@ -7,6 +7,10 @@ workers_dev = false
 pattern = "account.csclipper.com"
 custom_domain = true
 
+# Old codes and network hashes go every hour, also when nobody signs in.
+[triggers]
+crons = ["0 * * * *"]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "csclipper-account"

@@ -6,7 +6,8 @@
 
 import { deleteAccount, readSettings, setNews, writeSettings } from "./data.js";
 import { ApiError } from "./error.js";
-import { login, logout, requestCode, sessionUser } from "./login.js";
+import { forgetOld, login, logout, requestCode, sessionUser } from "./login.js";
+import { networkOf } from "./network.js";
 
 function reply(status, body) {
   return new Response(JSON.stringify(body), {
@@ -28,19 +29,19 @@ async function readBody(request) {
 }
 
 /** Codes are asked for and tried from one place only so often. */
-async function limitAddress(env, request) {
-  const key = request.headers.get("CF-Connecting-IP") ?? "unknown";
+async function limitNetwork(env, request) {
+  const key = networkOf(request);
   if (env.IP_LIMIT && !(await env.IP_LIMIT.limit({ key })).success) throw new ApiError(429, "too_many");
 }
 
 const routes = {
   "GET /health": () => ({ ok: true }),
   "POST /v1/code": async (request, env, now) => {
-    await limitAddress(env, request);
-    return requestCode(env, (await readBody(request)).email, now);
+    await limitNetwork(env, request);
+    return requestCode(env, (await readBody(request)).email, networkOf(request), now);
   },
   "POST /v1/login": async (request, env, now) => {
-    await limitAddress(env, request);
+    await limitNetwork(env, request);
     return login(env, await readBody(request), now);
   },
   "POST /v1/logout": (request, env) => logout(env, request),
@@ -62,6 +63,11 @@ const routes = {
 };
 
 export default {
+  /** Every hour, see wrangler.toml. */
+  async scheduled(_, env) {
+    await forgetOld(env, Date.now());
+  },
+
   async fetch(request, env) {
     const route = routes[`${request.method} ${new URL(request.url).pathname}`];
     if (!route) return reply(404, { error: "not_found" });

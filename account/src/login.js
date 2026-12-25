@@ -8,6 +8,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const CODE_LIVES = 10 * MINUTE;
 const CODES_AN_HOUR = 5;
+const NETWORK_CODES_A_DAY = 20;
 const TRIES = 5;
 
 // Plain addresses only. Forms like "name <a@b.c>", a dot at the end or letters
@@ -24,15 +25,34 @@ export function cleanEmail(input) {
 
 const codeHash = (env, email, code) => hmacHex(env.CODE_KEY, `${email}:${code}`);
 
+/** Drop what is only kept for the limits, once it no longer counts. */
+export async function forgetOld(env, now) {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM codes WHERE sent_at <= ?1").bind(now - HOUR),
+    env.DB.prepare("DELETE FROM sends WHERE sent_at <= ?1").bind(now - DAY),
+  ]);
+}
+
 /** Mail a new code. The answer never says whether the address has an account. */
-export async function requestCode(env, input, now) {
+export async function requestCode(env, input, network, now) {
   const email = cleanEmail(input);
   if (!email) throw new ApiError(400, "bad_email");
-  await env.DB.prepare("DELETE FROM codes WHERE sent_at <= ?1").bind(now - HOUR).run();
+  await forgetOld(env, now);
+
+  // Without this, one person could use up the day's mail for everybody.
+  // Here and below, counting and adding is one statement, so two requests at
+  // once cannot both get in under the limit.
+  const send = await env.DB.prepare(
+    `INSERT INTO sends (network_hash, sent_at)
+     SELECT ?1, ?2 WHERE (SELECT count(*) FROM sends WHERE network_hash = ?1) < ?3
+     RETURNING id`,
+  )
+    .bind(await hmacHex(env.CODE_KEY, `network:${network}`), now, NETWORK_CODES_A_DAY)
+    .first();
+  if (!send) throw new ApiError(429, "network_full");
+  const unsend = env.DB.prepare("DELETE FROM sends WHERE id = ?1").bind(send.id);
 
   const code = randomCode();
-  // Counting and adding in one statement, so two requests at once cannot
-  // both get in under the limit.
   const row = await env.DB.prepare(
     `INSERT INTO codes (email, code_hash, sent_at, expires_at)
      SELECT ?1, ?2, ?3, ?4
@@ -43,6 +63,7 @@ export async function requestCode(env, input, now) {
     .bind(email, await codeHash(env, email, code), now, now + CODE_LIVES, now - MINUTE, CODES_AN_HOUR)
     .first();
   if (!row) {
+    await unsend.run();
     const last = await env.DB.prepare("SELECT count(*) AS n FROM codes WHERE email = ?1").bind(email).first();
     throw new ApiError(429, last.n >= CODES_AN_HOUR ? "too_many" : "too_soon");
   }
@@ -50,7 +71,7 @@ export async function requestCode(env, input, now) {
   const sent = await sendCode(env, email, code);
   if (sent !== "ok") {
     // A code nobody got must not make the player wait for the next one.
-    await env.DB.prepare("DELETE FROM codes WHERE id = ?1").bind(row.id).run();
+    await env.DB.batch([env.DB.prepare("DELETE FROM codes WHERE id = ?1").bind(row.id), unsend]);
     throw sent === "full" ? new ApiError(503, "mail_full") : new ApiError(502, "mail_failed");
   }
   return { ok: true };

@@ -18,6 +18,15 @@ CREATE TABLE codes (
 );
 CREATE INDEX codes_email ON codes (email, sent_at);
 
+-- One row for every code sent in the last day, to limit how many one network
+-- gets. The address of the network is only here as a keyed hash.
+CREATE TABLE sends (
+  id INTEGER PRIMARY KEY,
+  network_hash TEXT NOT NULL,
+  sent_at INTEGER NOT NULL
+);
+CREATE INDEX sends_network ON sends (network_hash);
+
 CREATE TABLE sessions (
   token_hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,

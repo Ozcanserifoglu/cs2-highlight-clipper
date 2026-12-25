@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Kod 6 haneli, 10 dakika geçerli, tek kullanımlık, 5 yanlış denemede iptal.
-- Adres başına dakikada 1, saatte 5 kod. IP başına `/v1/code` ve `/v1/login` için dakikada 20 istek.
+- Adres başına dakikada 1, saatte 5 kod. Ağ (IPv4 adresi veya IPv6 /64) başına günde 20 kod; ağın yalnızca HMAC özeti bir gün saklanır. IP başına `/v1/code` ve `/v1/login` için dakikada 20 istek.
 - `/v1/code`, adres kayıtlı olsa da olmasa da aynı yanıtı verir.
 - E-posta, kod, Steam ID, maç kodu ve oturum anahtarı hiçbir zaman loglanmaz.
 - Kodlar HMAC-SHA-256, oturum anahtarları SHA-256 özetiyle, ayarlar AES-GCM ile şifreli saklanır.
@@ -37,7 +37,7 @@ Gövdeler JSON'dur. Oturum isteyenler `Authorization: Bearer <token>` alır. Hat
 | İstek | Gövde | Başarı | Hatalar |
 |---|---|---|---|
 | `GET /health` | | 200 `{ok:true}` | |
-| `POST /v1/code` | `{email}` | 200 `{ok:true}` | 400 `bad_email`, 429 `too_soon`, 429 `too_many`, 502 `mail_failed`, 503 `mail_full` |
+| `POST /v1/code` | `{email}` | 200 `{ok:true}` | 400 `bad_email`, 429 `too_soon`, 429 `too_many`, 429 `network_full`, 502 `mail_failed`, 503 `mail_full` |
 | `POST /v1/login` | `{email, code, news}` | 200 `{token, email, news, revision, settings}` | 401 `wrong_code`, 429 `too_many` |
 | `GET /v1/settings` | | 200 `{revision, settings, news}` | 401 `signed_out`, 500 `settings_unreadable` |
 | `PUT /v1/settings` | `{settings}` | 200 `{revision}` | 400 `bad_request`, 401, 413 `too_large` |

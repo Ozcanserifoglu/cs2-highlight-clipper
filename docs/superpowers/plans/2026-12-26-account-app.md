@@ -208,7 +208,7 @@ pub fn account_server() -> String; // CS2CLIP_ACCOUNT_SERVER kazanır; https:// 
 pub struct Cloud<'a> { pub http: &'a dyn Http, pub base: String }
 pub struct Remote { pub revision: u64, pub settings: Option<Synced>, pub news: bool }
 pub struct Login { pub token: String, pub email: String, pub remote: Remote } // Debug token'ı gizler
-pub enum CloudError { BadEmail, TooSoon, TooMany, MailFull, WrongCode, SignedOut, Offline, Server(u16) }
+pub enum CloudError { BadEmail, TooSoon, TooMany, NetworkFull, MailFull, WrongCode, SignedOut, Offline, Server(u16) }
 // send_code(email), login(email, code, news) -> Login, settings(token) -> Remote,
 // put_settings(token, &Synced) -> u64, set_news(token, bool) -> bool, logout(token), delete_account(token)
 ```
@@ -220,6 +220,7 @@ pub enum CloudError { BadEmail, TooSoon, TooMany, MailFull, WrongCode, SignedOut
 | `BadEmail` | That does not look like an e-mail address. |
 | `TooSoon` | Wait a minute before asking for another code. |
 | `TooMany` | Too many tries. Try again in an hour. |
+| `NetworkFull` | Too many codes were sent to your network today. Try again tomorrow; the app works without an account. |
 | `MailFull` | No more codes can be sent today. Try again tomorrow; the app works without an account. |
 | `WrongCode` | That code is wrong or has expired. |
 | `SignedOut` | You are signed out. Sign in again. |
@@ -407,7 +408,7 @@ Davranış:
 
 **Files:** Modify: `site/src/components/Privacy.jsx`, `README.md`, `packaging/release-notes.md`, `Cargo.toml`, `Cargo.lock`
 
-- [ ] **Step 1: Gizlilik bölümü.** Başlık `Your demos and clips stay on your PC` kalır. "There is no CS Clipper account…" cümlesi şununla değişir: `You can use CS Clipper without an account. Your Steam details and settings are then cleared each time you close it. The app never uploads your demos or clips.` Yeni `Your account` bölümü şunları söyler: e-postanın saklandığı; Steam ID, maç kodu ve klip ayarlarının şifreli saklandığı; verinin Cloudflare'de durduğu, kod maillerini Resend'in gönderdiği; duyuru izninin ayrı olduğu ve kapatılabildiği; **Delete account**'ın hepsini sildiği, veritabanı yedeğinin kısa bir süre daha durabildiği. "Steam details" ve "What it connects to" bölümleri buna göre güncellenir; hesap sunucusuna yalnızca giriş yapanların bağlandığı yazılır.
+- [ ] **Step 1: Gizlilik bölümü.** Başlık `Your demos and clips stay on your PC` kalır. "There is no CS Clipper account…" cümlesi şununla değişir: `You can use CS Clipper without an account. Your Steam details and settings are then cleared each time you close it. The app never uploads your demos or clips.` Yeni `Your account` bölümü şunları söyler: e-postanın saklandığı; Steam ID, maç kodu ve klip ayarlarının şifreli saklandığı; verinin Cloudflare'de durduğu, kod maillerini Resend'in gönderdiği; kod istenince ağ adresinin yalnızca özetinin bir gün tutulduğu; duyuru izninin ayrı olduğu ve kapatılabildiği; **Delete account**'ın hepsini sildiği, veritabanı yedeğinin kısa bir süre daha durabildiği. "Steam details" ve "What it connects to" bölümleri buna göre güncellenir; hesap sunucusuna yalnızca giriş yapanların bağlandığı yazılır.
 - [ ] **Step 2: README.** 9. satır, "Downloading your matches", "Where things are kept", komut listesi ve dosya haritası (`account/`, `src/fetch/store.rs`, `src/fetch/cloud.rs`).
 - [ ] **Step 3: Sürüm notu.** İlk cümle: `New in 0.14.0: your Steam details and settings are only kept if you sign in with your e-mail. Without an account they are cleared when you close the app; your demos, clips and folders stay.` Devamı ilk açılıştaki soruyu anlatır.
 - [ ] **Step 4: Tüm kontroller.** Global Constraints'teki dört komut ve `cd site && npm ci && npm run build`. Expected: hepsi geçer; `grep -rniE "no account to make|There is no CS Clipper account" README.md site/src` boş döner.
