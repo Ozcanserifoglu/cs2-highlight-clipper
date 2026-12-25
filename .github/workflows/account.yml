@@ -1,0 +1,73 @@
+name: account
+
+# Tests the account worker in account/, and deploys it to Cloudflare from main.
+# The deploy skips while the repository has no CLOUDFLARE_API_TOKEN secret or
+# wrangler.toml has no database yet. See account/README.md.
+on:
+  push:
+    paths: ["account/**", ".github/workflows/account.yml"]
+  pull_request:
+    paths: ["account/**", ".github/workflows/account.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: test
+        working-directory: account
+        run: |
+          npm ci
+          npm test
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # Two pushes close together must not migrate the database at once.
+    concurrency: account-deploy
+    steps:
+      - uses: actions/checkout@v5
+      - name: check the setup
+        id: check
+        working-directory: account
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "no CLOUDFLARE_API_TOKEN secret yet, skipping the deploy"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif grep -q '^database_id = "00000000-' wrangler.toml; then
+            echo "no database in wrangler.toml yet, skipping the deploy"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v5
+        if: steps.check.outputs.skip != 'true'
+        with:
+          node-version: 22
+      - name: deploy
+        if: steps.check.outputs.skip != 'true'
+        working-directory: account
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          CODE_KEY: ${{ secrets.CODE_KEY }}
+          SETTINGS_KEY: ${{ secrets.SETTINGS_KEY }}
+        run: |
+          npm ci
+          npx wrangler d1 migrations apply DB --remote
+          npx wrangler deploy
+          # Leave a key set in the dashboard alone when there is no secret here.
+          for name in RESEND_API_KEY CODE_KEY SETTINGS_KEY; do
+            if [ -n "${!name}" ]; then
+              printf '%s' "${!name}" | npx wrangler secret put "$name"
+            fi
+          done
