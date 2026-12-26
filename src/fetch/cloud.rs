@@ -72,6 +72,8 @@ pub enum CloudError {
     SignedOut,
     Offline,
     Server(u16),
+    /// A file on this PC could not be read or written.
+    Here(String),
 }
 
 impl fmt::Display for CloudError {
@@ -91,6 +93,7 @@ impl fmt::Display for CloudError {
             CloudError::Offline => {
                 "Could not reach the account server. Check your connection."
             }
+            CloudError::Here(problem) => problem,
             CloudError::Server(status) => {
                 return write!(
                     f,

@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 pub const ACCOUNT_FILE: &str = "account.toml";
@@ -182,8 +182,16 @@ impl Account {
         }
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
-        let mut a: Account =
-            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        // The parser's own message quotes the line, and that can be a secret.
+        let mut a: Account = toml::from_str(&text).map_err(|e| {
+            let at = e.span().map_or(0, |s| s.start.min(text.len()));
+            let line = text.as_bytes()[..at]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count()
+                + 1;
+            anyhow!("parsing {}: line {line} cannot be read", path.display())
+        })?;
         a.trim();
         Ok(a)
     }
@@ -547,6 +555,15 @@ pub(crate) mod tests {
         a.steamid = "abc".into();
         assert!(a.steamid64().is_err());
         assert!(filled().missing_for_steam().is_empty());
+    }
+
+    #[test]
+    fn a_broken_file_is_not_quoted() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "steamid = \"\"\nauth_code = \"ABCD-EFGHI";
+        std::fs::write(Account::path(dir.path()), text).unwrap();
+        let e = format!("{:#}", Account::load(dir.path()).unwrap_err());
+        assert!(!e.contains("ABCD") && e.contains("line 2"), "{e}");
     }
 
     #[test]

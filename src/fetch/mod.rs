@@ -18,6 +18,7 @@
 
 pub mod account;
 pub mod cloud;
+pub mod cloud_sync;
 pub mod gc;
 pub mod library;
 pub mod net;
@@ -31,6 +32,7 @@ pub mod watch;
 
 pub use account::Synced;
 pub use account::{Account, app_dir};
+pub use cloud::{Cloud, CloudError, Login, Remote};
 pub use library::{Entry, Library, Outcome, Scoreboard, Source, Status, Summary};
 pub use store::{AccountStore, Mode, Session};
 pub use sync::{Ctx, Event, Report, Step};
