@@ -424,3 +424,172 @@ fn deleting_asks_first() {
     assert_eq!(h.state().matches.account, details());
     assert!(!home.path().join("session.toml").exists());
 }
+
+/// Press the X of the window. What the app answered.
+fn press_close(h: &mut H) -> Vec<egui::ViewportCommand> {
+    let window = |h: &mut H, on: bool| {
+        let w = h.input_mut().viewports.entry(egui::ViewportId::ROOT);
+        let events = &mut w.or_default().events;
+        events.clear();
+        if on {
+            events.push(egui::ViewportEvent::Close);
+        }
+    };
+    window(h, true);
+    h.step();
+    let answer = commands(h);
+    window(h, false);
+    h.run_steps(2);
+    answer
+}
+
+fn commands(h: &H) -> Vec<egui::ViewportCommand> {
+    let windows = &h.output().viewport_output;
+    windows
+        .get(&egui::ViewportId::ROOT)
+        .map(|w| w.commands.clone())
+        .unwrap_or_default()
+}
+
+const ASKS: &str = "CS Clipper now keeps your details only with an account";
+const WARNS: &str = "Close and clear your details?";
+
+#[test]
+fn an_old_file_asks_once() {
+    let home = tempfile::tempdir().unwrap();
+    details().save(home.path()).unwrap();
+    let server = Server::with(0, Value::Null);
+    let mut h = harness(app_with(home.path(), &server));
+    h.run_steps(3);
+    h.get_by_label(ASKS);
+    click(&mut h, "Continue without");
+    assert!(!sees(&h, ASKS));
+    h.get_by_label(NOT_SAVED);
+    assert_eq!(h.state().matches.account, details());
+    let left = Account::load(home.path()).unwrap();
+    assert_eq!(left, details().local_only());
+    assert!(server.asked().is_empty());
+
+    let mut h = harness(app_with(home.path(), &server));
+    h.run_steps(3);
+    assert!(!sees(&h, ASKS));
+    assert_eq!(h.state().matches.account, details().local_only());
+}
+
+#[test]
+fn no_choice_changes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    details().save(home.path()).unwrap();
+    let file = Account::path(home.path());
+    let before = std::fs::read_to_string(&file).unwrap();
+    let server = Server::with(0, Value::Null);
+    for _ in 0..2 {
+        let mut h = harness(app_with(home.path(), &server));
+        h.run_steps(3);
+        h.get_by_label(ASKS);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        h.get_by_label(ASKS);
+        assert!(press_close(&mut h).is_empty());
+        drop(h);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_read_asks_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(Account::path(home.path()), "steamid = [broken").unwrap();
+    let mut h = harness(app_with(home.path(), &Server::with(0, Value::Null)));
+    h.run_steps(3);
+    assert!(!sees(&h, ASKS));
+    h.get_by_label_contains("line 1 cannot be read");
+}
+
+#[test]
+fn closing_the_sign_in_brings_the_question_back() {
+    let home = tempfile::tempdir().unwrap();
+    details().save(home.path()).unwrap();
+    let server = Server::with(0, Value::Null);
+    let mut h = harness(app_with(home.path(), &server));
+    h.run_steps(3);
+    click(&mut h, "Keep them with your e-mail");
+    assert!(!sees(&h, ASKS));
+    h.get_by_label("Send code");
+    click(&mut h, "Cancel");
+    h.get_by_label(ASKS);
+    click(&mut h, "Keep them with your e-mail");
+    sign_in(&mut h);
+    wait_for(&mut h, KEPT);
+    assert!(!sees(&h, ASKS));
+    assert_eq!(Account::load(home.path()).unwrap(), details());
+}
+
+#[test]
+fn the_first_close_warns_and_the_next_does_not() {
+    use egui::ViewportCommand::{CancelClose, Close};
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::with(0, Value::Null);
+    let mut h = signed_out(home.path(), &server);
+    assert!(press_close(&mut h).contains(&CancelClose));
+    h.get_by_label(WARNS);
+    // Changing one's mind is fine, and it asks again.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!sees(&h, WARNS));
+    assert!(press_close(&mut h).contains(&CancelClose));
+    h.get_by_label("Close").click_accesskit();
+    let mut closes = false;
+    for _ in 0..4 {
+        h.step();
+        closes |= commands(&h).contains(&Close);
+    }
+    assert!(closes);
+    assert!(press_close(&mut h).is_empty());
+    let left = Account::load(home.path()).unwrap();
+    assert!(left.close_told);
+    assert!(!left.has_details());
+
+    let mut h = signed_out(home.path(), &server);
+    h.state_mut().matches.remember(|a| a.close_told = true);
+    assert!(press_close(&mut h).is_empty());
+}
+
+#[test]
+fn the_close_warning_leads_to_the_sign_in() {
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::with(0, Value::Null);
+    let mut h = harness(app_with(home.path(), &server));
+    h.run_steps(3);
+    // Typed, and not even saved: closing clears it too.
+    h.state_mut().matches.account = details();
+    press_close(&mut h);
+    h.get_by_label(WARNS);
+    click(&mut h, "Keep them with your e-mail");
+    assert!(!sees(&h, WARNS));
+    sign_in(&mut h);
+    wait_for(&mut h, KEPT);
+    assert_eq!(
+        Account::load(home.path()).unwrap().steamid,
+        details().steamid
+    );
+}
+
+#[test]
+fn nothing_to_lose_closes_right_away() {
+    let server = Server::with(0, Value::Null);
+    let home = tempfile::tempdir().unwrap();
+    let mut empty = harness(app_with(home.path(), &server));
+    empty.run_steps(3);
+    assert!(press_close(&mut empty).is_empty());
+
+    let home = tempfile::tempdir().unwrap();
+    let (mut kept, _) = signed_in(home.path());
+    assert!(press_close(&mut kept).is_empty());
+
+    let home = tempfile::tempdir().unwrap();
+    let mut restarting = signed_out(home.path(), &server);
+    restarting.state_mut().closing_for_restart = true;
+    assert!(press_close(&mut restarting).is_empty());
+    assert!(!sees(&restarting, WARNS));
+}

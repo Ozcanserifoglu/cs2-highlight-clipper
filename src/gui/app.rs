@@ -14,7 +14,7 @@ use cs2_clipper::model::{PlayerInfo, Slot, Timeline};
 use cs2_clipper::parse;
 use cs2_clipper::plan::{ClipPlan, RecordingPlan, build_plan};
 
-use super::account::Effect;
+use super::account::{Effect, window};
 use super::matches::MatchesView;
 use super::theme::{self, ACCENT, CARD, GREEN, LINE, MUTED, RED, icon};
 
@@ -82,6 +82,12 @@ pub struct ClipperApp {
     pub status: Option<(String, bool)>,
     /// The offer to install the app, shown while it runs from elsewhere.
     pub install: InstallOffer,
+    /// A new copy of the app is taking over: closing loses nothing.
+    pub closing_for_restart: bool,
+    /// The warning before details are cleared is open.
+    close_warning: bool,
+    /// Why "Continue without" did not work.
+    choice_error: Option<String>,
 }
 
 /// The "Install CS Clipper on this PC" bar.
@@ -358,6 +364,8 @@ impl ClipperApp {
         let ctx = ui.ctx().clone();
         self.account_view.tick(&ctx, &self.matches.store);
         self.account_view.dialogs(&ctx, &self.matches.store);
+        self.ask_old_player(&ctx);
+        self.warn_before_closing(&ctx);
         self.account_effect();
         self.matches.tick(&ctx, &self.settings);
 
@@ -485,6 +493,89 @@ impl ClipperApp {
                 ACCENT,
             );
         }
+    }
+
+    /// Details from before there were accounts: ask once what to do with them.
+    /// Nothing changes until the player picks.
+    fn ask_old_player(&mut self, ctx: &egui::Context) {
+        // A file that cannot be read is the player's to fix, not to clear.
+        if !self.account_view.undecided()
+            || self.account_view.window_open()
+            || self.matches.store.load().is_err()
+        {
+            return;
+        }
+        let (mut keep, mut without) = (false, false);
+        window(
+            ctx,
+            "old",
+            "CS Clipper now keeps your details only with an account",
+            |ui| {
+                ui.label(
+                    "Until you choose, nothing changes. Without an account, your Steam details \
+                     and settings are cleared when you close the app. Your demos and clips stay.",
+                );
+                if let Some(e) = &self.choice_error {
+                    ui.label(RichText::new(e).color(RED));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    keep = ui
+                        .add(theme::primary("Keep them with your e-mail"))
+                        .clicked();
+                    without = ui.button("Continue without").clicked();
+                });
+            },
+        );
+        if keep {
+            self.account_view.open_login();
+        }
+        if without {
+            // The details stay in the app until it closes.
+            self.choice_error = match self.matches.store.sign_out(true) {
+                Ok(()) => None,
+                Err(e) => Some(format!("{e:#}")),
+            };
+        }
+    }
+
+    /// The first time closing would clear details, say so.
+    fn warn_before_closing(&mut self, ctx: &egui::Context) {
+        let account = &self.matches.account;
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.account_view.signed_out()
+            && account.has_details()
+            && !account.close_told
+            && !self.closing_for_restart
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_warning = true;
+        }
+        if !self.close_warning {
+            return;
+        }
+        let (mut keep, mut close) = (false, false);
+        let escape = window(ctx, "close", "Close and clear your details?", |ui| {
+            ui.label(
+                "Without an account, your Steam details and settings are cleared now. Your \
+                 demos and clips stay.",
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                keep = ui
+                    .add(theme::primary("Keep them with your e-mail"))
+                    .clicked();
+                close = ui.button("Close").clicked();
+            });
+        });
+        if keep {
+            self.account_view.open_login();
+        }
+        if close {
+            self.matches.remember(|a| a.close_told = true);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.close_warning = !(keep || close || escape);
     }
 
     /// Carry over what happened in the account to the form and the pages.

@@ -131,6 +131,21 @@ impl AccountView {
         self.effect = Some(Effect::SaveTyping);
     }
 
+    /// Whether one of the windows here is open.
+    pub fn window_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    /// Whether details from before there were accounts wait for a choice.
+    pub fn undecided(&self) -> bool {
+        self.mode == Mode::Undecided
+    }
+
+    /// Whether closing the app clears the details.
+    pub fn signed_out(&self) -> bool {
+        self.mode == Mode::SignedOut
+    }
+
     pub fn take_effect(&mut self) -> Option<Effect> {
         self.effect.take()
     }
