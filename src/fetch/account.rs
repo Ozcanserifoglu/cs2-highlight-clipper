@@ -102,6 +102,8 @@ pub struct Account {
     pub auto_clips: bool,
     /// The player said "Not now" to installing the app.
     pub install_hidden: bool,
+    /// The player has read that details go when the app closes.
+    pub close_told: bool,
     /// What CS2 draws over the clips (`kill_feed`, `hidden`, `full`).
     /// Empty: the `[capture]` setting.
     pub hud: String,
@@ -114,12 +116,35 @@ pub struct Account {
     pub overlay: Option<crate::overlay::Overlay>,
 }
 
+/// The part of an [`Account`] that an e-mail account keeps, so another PC can
+/// have it too. Folders, the API key and the console address belong to this
+/// PC and are not in it.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Synced {
+    pub steamid: String,
+    pub auth_code: String,
+    pub last_share_code: String,
+    pub hud: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut: Option<bool>,
+    /// Without the path of the watermark picture, a file on one PC.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub overlay: Option<crate::overlay::Overlay>,
+}
+
+impl fmt::Debug for Synced {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Synced").finish_non_exhaustive()
+    }
+}
+
 /// An overlay this version cannot read (written by a newer one, say) counts
 /// as none, so it never keeps the rest of the account from loading.
 fn lenient<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<crate::overlay::Overlay>, D::Error> {
-    Ok(toml::Value::deserialize(d)?.try_into().ok())
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
 }
 
 impl fmt::Debug for Account {
@@ -136,6 +161,7 @@ impl fmt::Debug for Account {
             .field("clips_dir", &self.clips_dir)
             .field("auto_clips", &self.auto_clips)
             .field("install_hidden", &self.install_hidden)
+            .field("close_told", &self.close_told)
             .field("hud", &self.hud)
             .field("cut", &self.cut)
             .field("overlay", &self.overlay)
@@ -172,6 +198,54 @@ impl Account {
             toml::to_string_pretty(self).expect("account serializes")
         );
         write_private(&path, text.as_bytes())
+    }
+
+    /// What an e-mail account keeps of this.
+    pub fn synced(&self) -> Synced {
+        let mut overlay = self.overlay.clone();
+        if let Some(o) = &mut overlay {
+            o.watermark.image.clear();
+        }
+        Synced {
+            steamid: self.steamid.clone(),
+            auth_code: self.auth_code.clone(),
+            last_share_code: self.last_share_code.clone(),
+            hud: self.hud.clone(),
+            cut: self.cut,
+            overlay,
+        }
+    }
+
+    /// Take over what an e-mail account keeps. What belongs to this PC stays.
+    pub fn apply(&mut self, s: &Synced) {
+        let picture = self.overlay.take().map(|o| o.watermark.image);
+        self.steamid.clone_from(&s.steamid);
+        self.auth_code.clone_from(&s.auth_code);
+        self.last_share_code.clone_from(&s.last_share_code);
+        self.hud.clone_from(&s.hud);
+        self.cut = s.cut;
+        self.overlay.clone_from(&s.overlay);
+        if let Some(o) = &mut self.overlay {
+            o.watermark.image = picture.unwrap_or_default();
+        }
+    }
+
+    /// The part that stays on this PC without an e-mail account: where files
+    /// go, and which questions were answered.
+    pub fn local_only(&self) -> Account {
+        Account {
+            demos_dir: self.demos_dir.clone(),
+            watch_dir: self.watch_dir.clone(),
+            clips_dir: self.clips_dir.clone(),
+            install_hidden: self.install_hidden,
+            close_told: self.close_told,
+            ..Default::default()
+        }
+    }
+
+    /// Whether there is anything a player without an account would lose.
+    pub fn has_details(&self) -> bool {
+        *self != self.local_only()
     }
 
     fn trim(&mut self) {
@@ -297,8 +371,96 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// An account with something in every field.
+    pub(crate) fn full() -> Account {
+        let mut overlay = crate::overlay::Overlay {
+            size: 120,
+            ..Default::default()
+        };
+        overlay.watermark.picture = crate::overlay::Picture::Image;
+        overlay.watermark.image = "C:/me/logo.png".into();
+        Account {
+            steam_api_key: "APIKEY0123456789".into(),
+            steamid: "76561198000000001".into(),
+            auth_code: "ABCD-EFGHI-JKLM".into(),
+            last_share_code: "CSGO-GADqf-jjyJ8-cSP2r-smZRo-TO2xK".into(),
+            demos_dir: "d".into(),
+            watch_dir: "w".into(),
+            cs2_console: "127.0.0.1:2122".into(),
+            clips_dir: "c".into(),
+            auto_clips: true,
+            install_hidden: true,
+            close_told: true,
+            hud: "hidden".into(),
+            cut: Some(false),
+            overlay: Some(overlay),
+        }
+    }
+
+    #[test]
+    fn local_only_keeps_folders_and_nothing_private() {
+        let l = full().local_only();
+        assert_eq!(
+            (&*l.demos_dir, &*l.watch_dir, &*l.clips_dir),
+            ("d", "w", "c")
+        );
+        assert!(l.install_hidden && l.close_told);
+        let text = toml::to_string(&l).unwrap();
+        for private in ["76561198000000001", "ABCD-EFGHI-JKLM", "CSGO-", "APIKEY"] {
+            assert!(!text.contains(private), "{private}");
+        }
+        assert!(!l.has_details() && full().has_details());
+        assert!(!l.auto_clips && l.overlay.is_none() && l.cs2_console.is_empty());
+        assert!(l.hud.is_empty() && l.cut.is_none());
+    }
+
+    #[test]
+    fn synced_leaves_out_what_belongs_to_this_pc() {
+        let s = full().synced();
+        let json = serde_json::to_string(&s).unwrap();
+        for kept_here in ["APIKEY", "2122", "logo.png", "_dir", "auto_clips", "told"] {
+            assert!(!json.contains(kept_here), "{kept_here}");
+        }
+        assert_eq!(serde_json::from_str::<Synced>(&json).unwrap(), s);
+        assert_eq!(s.steamid, "76561198000000001");
+        assert_eq!(s.cut, Some(false));
+        assert_eq!(s.overlay.as_ref().unwrap().size, 120);
+        assert!(!format!("{s:?}").contains("ABCD-EFGHI-JKLM"));
+    }
+
+    #[test]
+    fn applying_keeps_this_pcs_picture_and_folders() {
+        let mut other = full();
+        other.steamid = "76561198000000002".into();
+        other.clips_dir = "elsewhere".into();
+        let o = other.overlay.as_mut().unwrap();
+        o.size = 80;
+        o.watermark.image = "D:/not/here.png".into();
+        let mut a = full();
+        a.apply(&other.synced());
+        assert_eq!(a.steamid, "76561198000000002");
+        let o = a.overlay.as_ref().unwrap();
+        assert_eq!((o.size, &*o.watermark.image), (80, "C:/me/logo.png"));
+        assert_eq!(a.synced(), other.synced());
+        assert_eq!(
+            (&*a.clips_dir, &*a.steam_api_key),
+            ("c", "APIKEY0123456789")
+        );
+        assert_eq!(a.local_only(), full().local_only());
+    }
+
+    #[test]
+    fn a_newer_overlay_does_not_break_the_rest() {
+        for overlay in [r#"{"look":"hologram"}"#, "7", "null"] {
+            let json = format!(r#"{{"steamid":"1","new_thing":[1],"overlay":{overlay}}}"#);
+            let s: Synced = serde_json::from_str(&json).unwrap();
+            assert_eq!(s.steamid, "1");
+            assert!(s.overlay.is_none());
+        }
+    }
 
     fn filled() -> Account {
         Account {
