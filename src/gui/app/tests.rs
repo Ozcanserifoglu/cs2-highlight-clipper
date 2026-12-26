@@ -325,15 +325,8 @@ fn matches_screen_shows_best_and_recording() {
 #[test]
 fn recording_errors_stay_in_the_recording_box() {
     let home = tempfile::tempdir().unwrap();
-    // A port nobody listens on.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let mut app = matches_app(home.path());
     app.view = View::Matches;
-    app.matches.account.cs2_console = format!("127.0.0.1:{port}");
     let mut h = harness(app);
     h.run();
     // Opening the screen starts nothing.
@@ -341,9 +334,10 @@ fn recording_errors_stay_in_the_recording_box() {
     assert!(h.state().matches.message.is_none());
     h.get_by_label("Check recording setup");
     let ctx = h.ctx.clone();
+    // Not a real recording: that would download ffmpeg and open CS2.
     h.state_mut()
         .matches
-        .record(&ctx, &Settings::default(), Vec::new(), false);
+        .start_rec(&ctx, true, |_, _| Err("CS2 did not start".into()));
     for _ in 0..400 {
         h.step();
         if !h.state().matches.rec_busy() {
@@ -353,9 +347,7 @@ fn recording_errors_stay_in_the_recording_box() {
     }
     h.run();
     let (text, err) = h.state().matches.rec_message.clone().unwrap();
-    // Here ffmpeg may be missing, or CS2: either way the error lands in
-    // the Recording box.
-    assert!(err, "{text}");
+    assert!(err && text == "CS2 did not start", "{text}");
     // The library stays quiet; the status bar carries the result.
     assert!(h.state().matches.message.is_none());
     assert_eq!(h.state().status.as_ref().map(|s| s.1), Some(true));

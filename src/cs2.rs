@@ -54,7 +54,8 @@ pub fn parse_reg_value(out: &str, name: &str) -> Option<String> {
 /// The account Steam on this PC is signed in to (the low 32 bits of the
 /// SteamID64), from the registry. `None` off Windows or when nobody is.
 pub fn steam_account() -> Option<u32> {
-    if !cfg!(windows) {
+    // Tests must not depend on who is signed in to Steam on this PC.
+    if !cfg!(windows) || cfg!(test) {
         return None;
     }
     let out = crate::tools::command("reg")

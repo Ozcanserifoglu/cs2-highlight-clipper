@@ -191,7 +191,10 @@ impl MatchesView {
 
     fn load(&mut self) {
         self.loaded = true;
-        if cfg!(windows) {
+        // Tests must not depend on this PC's desktop.
+        if cfg!(test) {
+            *self.shortcuts.lock().unwrap() = Some((false, false));
+        } else if cfg!(windows) {
             let slot = self.shortcuts.clone();
             std::thread::spawn(move || {
                 let found = (
@@ -355,7 +358,7 @@ impl MatchesView {
     }
 
     /// Like [`Self::start`], for recording and the setup check.
-    fn start_rec<F>(&mut self, ctx: &egui::Context, announce: bool, work: F)
+    pub fn start_rec<F>(&mut self, ctx: &egui::Context, announce: bool, work: F)
     where
         F: FnOnce(&Path, &mut dyn FnMut(&str)) -> Result<String, String> + Send + 'static,
     {
