@@ -23,12 +23,15 @@ pub mod net;
 pub mod steam;
 pub mod steam_login;
 pub mod steamgc;
+pub mod store;
 pub mod sync;
 pub mod unpack;
 pub mod watch;
 
+pub use account::Synced;
 pub use account::{Account, app_dir};
 pub use library::{Entry, Library, Outcome, Scoreboard, Source, Status, Summary};
+pub use store::{AccountStore, Mode, Session};
 pub use sync::{Ctx, Event, Report, Step};
 
 /// Seconds since 1970, as stored in the library.

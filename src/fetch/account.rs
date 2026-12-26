@@ -248,7 +248,7 @@ impl Account {
         *self != self.local_only()
     }
 
-    fn trim(&mut self) {
+    pub(crate) fn trim(&mut self) {
         for s in [
             &mut self.steam_api_key,
             &mut self.steamid,
