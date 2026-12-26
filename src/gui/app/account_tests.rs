@@ -205,6 +205,20 @@ fn without_an_account_the_app_says_details_are_not_saved() {
 }
 
 #[test]
+fn a_player_with_an_account_finds_the_sign_in_on_a_new_pc() {
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::with(3, serde_json::to_value(details().synced()).unwrap());
+    let mut h = harness(app_with(home.path(), &server));
+    let top = h.get_by_label("Sign in with your e-mail").rect().top();
+    assert!(top < h.get_by_label("Keep them with your e-mail").rect().top());
+    click(&mut h, "Sign in with your e-mail");
+    sign_in(&mut h);
+    wait_for(&mut h, KEPT);
+    assert_eq!(h.state().matches.account.steamid, details().steamid);
+    assert!(!sees(&h, "Sign in with your e-mail"));
+}
+
+#[test]
 fn signing_in_keeps_the_details() {
     let home = tempfile::tempdir().unwrap();
     let server = Server::with(0, Value::Null);

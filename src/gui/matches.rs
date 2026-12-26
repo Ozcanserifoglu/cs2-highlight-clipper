@@ -828,6 +828,7 @@ impl MatchesView {
                 theme::chip(ui, &text, color);
             });
         });
+        account.sign_in_offer(ui);
         ui.label(
             RichText::new(
                 "Valve keeps Competitive and Premier demos for about a month. With these \

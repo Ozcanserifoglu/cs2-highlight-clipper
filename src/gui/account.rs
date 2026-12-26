@@ -315,6 +315,19 @@ impl AccountView {
     }
 
     /// Where the details are, under the form that asks for them.
+    /// For a player who already has an account, before typing anything.
+    pub fn sign_in_offer(&mut self, ui: &mut egui::Ui) {
+        if self.mode == Mode::SignedIn {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Have an account?").small().color(MUTED));
+            if ui.button("Sign in with your e-mail").clicked() {
+                self.open_login();
+            }
+        });
+    }
+
     pub fn section(&mut self, ui: &mut egui::Ui, store: &AccountStore, home: &Path) {
         let ctx = ui.ctx().clone();
         let small = |text: String| RichText::new(text).small().color(MUTED);
@@ -491,7 +504,7 @@ impl AccountView {
     ) -> bool {
         let mut cancel = false;
         let (mut send, mut sign_in) = (false, false);
-        let shut = window(ctx, "login", "Keep your details", |ui| {
+        let shut = window(ctx, "login", "Your CS Clipper account", |ui| {
             let sent = form.sent.filter(|_| !form.change_email);
             if let Some(sent) = sent {
                 ui.label(RichText::new(format!("Sent to {}.", form.email.trim())).color(MUTED));
