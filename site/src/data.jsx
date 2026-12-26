@@ -109,7 +109,8 @@ export const faq = [
     a: (
       <>
         <p>
-          Open <b>My matches</b> in the app. You do this once.
+          Open <b>My matches</b> in the app. With a CS Clipper account you do this once; without one the app forgets it
+          when you close it.
         </p>
         <ol>
           <li>

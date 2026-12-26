@@ -6,7 +6,7 @@ Finds the moments worth clipping in a Counter-Strike 2 demo: clutches, multikill
 
 It then turns them into videos. A demo is match data, not video, so the app opens it in CS2, records the screen while each view plays, and ffmpeg makes the finished videos: the full clip, killer and victim side by side, and a 9:16 cut for TikTok, Shorts and Reels with the player, the moment and its score written on it. Across all your matches it picks your best moments, marks the ones above your usual level, and joins them into a montage.
 
-Everything runs on your own PC. Nothing is uploaded, there is no account to make and no limit on clips.
+Everything runs on your own PC. Your demos and clips are never uploaded and there is no limit on clips. An account is optional: sign in with your e-mail and the app keeps your Steam details and settings; without one they are cleared when you close it.
 
 It can also fetch the demos for you. Your last 8 Competitive and Premier matches are listed from Steam with their scores, you download the ones you want, and FACEIT demos are picked up from your Downloads folder once you press Watch Demo.
 
@@ -187,12 +187,14 @@ cs2clip record montage.json        # record it; montage.mp4 and montage_vertical
 
 ## Downloading your matches
 
-Valve keeps matchmaking and Premier demos for about a month. To get them in the app, open **My matches** once:
+Valve keeps matchmaking and Premier demos for about a month. To get them in the app, open **My matches**:
 
 1. Press **Sign in through Steam**. Steam's own sign in page opens in your browser, and the app learns your SteamID64 from it. It never sees your password. (`cs2clip account signin` does the same from the command line.)
 2. Paste your match history authentication code. Make it on Steam Support: pick Counter-Strike 2, then the match history option, and create the code. You can revoke it on the same page at any time.
 
 That is all. The share code field (`CSGO-xxxxx-...`, on the same Steam Support page) can stay empty.
+
+To do this only once, press **Keep them with your e-mail** below the form and type the code that arrives. There is no password. Without an account the app forgets your Steam details and settings when you close it.
 
 Release builds ask Steam through a small CS Clipper server that holds the Steam Web API key, so you need none of your own. The server passes your SteamID, match history code and last share code to Steam and keeps nothing; its code is in [relay/](relay/). If you build it yourself, `CS2CLIP_STEAM_RELAY` points it at another server.
 
@@ -220,7 +222,15 @@ Demos that were already in the folder are left alone. **Import demos already the
 
 `account.toml` and `library.json` live in the app folder: `%APPDATA%\cs2clip` on Windows, `~/Library/Application Support/cs2clip` on macOS, `~/.config/cs2clip` on Linux. Set `CS2CLIP_HOME`, or pass `--home` to `cs2clip`, to use another folder.
 
-`account.toml` holds your API key and authentication code. Treat it like a password: do not share it or commit it anywhere. On Linux and macOS only your user can read it. The app never prints the key or the code, and they are taken out of error messages.
+| | Without an account | Signed in with your e-mail |
+|---|---|---|
+| Demos, clips, the match list, your folders | on this PC | on this PC |
+| SteamID, match history code, last share code, HUD, cut and overlay settings | cleared when the app closes | in `account.toml`, and encrypted in your account |
+| API key, console address, the watermark picture's place, **Make clips by itself** | cleared when the app closes | in `account.toml` on this PC only |
+
+`session.toml` keeps you signed in. Treat it and `account.toml` like a password: do not share them or commit them anywhere. On Linux and macOS only your user can read them. The app never prints the key or the code, and they are taken out of error messages.
+
+Another PC gets your settings when you sign in there, and changes made offline are sent the next time the server can be reached. **Sign out** clears your details from this PC and **Delete account** removes everything the server has. The server's code and what it stores are in [account/](account/README.md); `CS2CLIP_ACCOUNT_SERVER` points the app at another one. The app only talks to it once you sign in.
 
 Each analysed demo gets a `<name>.moments.json` next to it with the full ranked list. **Open** in the app shows it with the player from `account.toml` already picked.
 
@@ -237,6 +247,8 @@ cs2clip record plan.json                          # play the moments in CS2, rec
 cs2clip finish clips                              # make the videos again from the recordings
 cs2clip best -n 10 -o montage.json                # best moments across matches, as a montage plan
 cs2clip sharecode CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx
+cs2clip account login                             # sign in with your e-mail, so your details are kept
+cs2clip account logout                            # sign out and clear them from this PC
 cs2clip account set                               # Steam details for downloads (asks for each)
 cs2clip account                                   # what is set, secrets hidden
 cs2clip fetch                                     # download and analyse new Valve matches
@@ -379,10 +391,13 @@ src/tools.rs      finds ffmpeg, or fetches it on Windows
 src/cs2.rs        opens CS2 for a recording and closes it after
 src/auto.rs       clips while the player is away
 relay/            Cloudflare worker that asks Steam with one shared API key
+account/          Cloudflare worker for signing in by e-mail and keeping settings
 src/finish.rs     ffmpeg: full, side by side, vertical, captions, montage
 src/best.rs       best moments across the library, usual level, montage plan
 src/download.rs   share codes and Steam Web API replies
 src/fetch/        account.toml, library.json, Steam scan, Game Coordinator, download, unpacking, folder watch
+src/fetch/store.rs  what is kept: in memory without an account, on disk with one
+src/fetch/cloud.rs  the account server's client; cloud_sync.rs keeps both sides in step
 vendor/steam/     Valve's steam_api64.dll, built into the Windows program
 src/config.rs     clipper.toml
 src/main.rs       starts the app or the command line

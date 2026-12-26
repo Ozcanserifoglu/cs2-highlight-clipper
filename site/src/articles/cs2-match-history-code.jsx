@@ -119,8 +119,10 @@ export default {
       body: (
         <p>
           <a href="/">CS Clipper</a> asks for a Steam sign in, for your SteamID, and for this code. It looks up your
-          latest match by itself, so you can leave the share code empty. The code is stored in a file on your PC and
-          goes to Steam through a small server of ours that holds the Web API key; that server keeps nothing and{" "}
+          latest match by itself, so you can leave the share code empty. Without a CS Clipper
+          account the app forgets the code when you close it; with one it is stored in a file on your PC and, encrypted,
+          in your account. It goes to Steam through a small server of ours that holds the Web API key; that server keeps
+          nothing and{" "}
           <Ext href="https://github.com/Ozcanserifoglu/cs2-highlight-clipper/tree/main/relay">its source is public</Ext>
           . If you'd rather not share a code with anyone, <G to="cs2-demo-folder">download the demo yourself</G> and
           drop it on the window.

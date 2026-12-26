@@ -5,14 +5,18 @@ export default function Privacy() {
     <section className="band privacy" id="privacy">
       <div className="wrap">
         <h2>Your demos and clips stay on your PC</h2>
-        <p>There is no CS Clipper account, and the app does not upload your demos, clips or settings.</p>
+        <p>
+          You can use CS Clipper without an account. Your Steam details and settings are then cleared each time you close
+          it. The app never uploads your demos or clips.
+        </p>
         <div className="cols">
           <div>
             <h3>Steam details</h3>
             <p>
-              To find your matches the app needs your SteamID and a match history code. Both are saved in{" "}
-              <code>account.toml</code> in your own app folder (<code>%APPDATA%\cs2clip</code>). The app never prints
-              the code and strips it from error messages. You can revoke it on Steam at any time.
+              To find your matches the app needs your SteamID and a match history code. Without an account it keeps
+              them in memory until you close it. With one they are saved in <code>account.toml</code> in your own app
+              folder (<code>%APPDATA%\cs2clip</code>) and in your account. The app never prints the code and strips it
+              from error messages. You can revoke it on Steam at any time.
             </p>
             <p>
               Steam only answers these match lookups if they carry a Web API key. A small CS Clipper server holds one so
@@ -23,11 +27,33 @@ export default function Privacy() {
             <p>It never asks for your Steam password and does not need a second Steam account.</p>
           </div>
           <div>
+            <h3>Your account</h3>
+            <p>
+              An account is optional and has no password: you sign in with a code sent to your e-mail. We store your
+              e-mail address and, encrypted, your SteamID, match history code, last share code and clip settings. That
+              is what brings them back when you open the app again or use another PC.
+            </p>
+            <p>
+              The data is kept at Cloudflare, in the EU, and Resend sends the e-mails with the codes. When you ask for a
+              code we keep a hash of your network address for a day, to stop abuse, and not the address itself.
+            </p>
+            <p>
+              News about new versions is a separate choice. It is off until you turn it on, and you can turn it off again
+              in the app.
+            </p>
+            <p>
+              <b>Delete account</b> in the app deletes your e-mail and everything stored with it. A backup of the
+              database can hold it for a short time after that. The{" "}
+              <a href={`${REPO_URL}/tree/main/account`}>server's code is public</a>.
+            </p>
+          </div>
+          <div>
             <h3>What it connects to</h3>
             <p>
               Steam, that small server and Valve's demo servers, to find and download your matches. GitHub, once at
               start, to see if there is a newer version, and once more to download ffmpeg before your first recording.
-              That is the whole list, and the <a href={REPO_URL}>source code</a> is public if you want to check.
+              The account server, only if you sign in with your e-mail. That is the whole list, and the{" "}
+              <a href={REPO_URL}>source code</a> is public if you want to check.
             </p>
             <p>
               This website uses Google Analytics, loaded through Google Tag Manager, to count visits and see where
