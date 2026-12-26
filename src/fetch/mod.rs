@@ -17,6 +17,7 @@
 //! or error messages.
 
 pub mod account;
+pub mod cloud;
 pub mod gc;
 pub mod library;
 pub mod net;
