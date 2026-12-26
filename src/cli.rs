@@ -1,6 +1,6 @@
 //! The command line side of cs2clip.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -11,12 +11,16 @@ use clap::{CommandFactory, Parser, Subcommand};
 use cs2_clipper::capture::FfmpegRecorder;
 use cs2_clipper::config::{Config, Settings};
 use cs2_clipper::detect::{HighlightKind, Moment, find_moments};
+use cs2_clipper::fetch::cloud::account_server;
+use cs2_clipper::fetch::cloud_sync::{self, AfterLogin, Keep, SignOutError};
 use cs2_clipper::fetch::gc::{MatchLookup, SavedReply};
 use cs2_clipper::fetch::net::UreqHttp;
 use cs2_clipper::fetch::steamgc::{InAppGc, lookup_in_this_process};
 use cs2_clipper::fetch::sync::{Ctx, check_steam, import_file};
 use cs2_clipper::fetch::watch::FolderWatcher;
-use cs2_clipper::fetch::{Account, AccountStore, Library, Status, app_dir, date, now_secs};
+use cs2_clipper::fetch::{
+    Account, AccountStore, Cloud, CloudError, Library, Login, Mode, Status, app_dir, date, now_secs,
+};
 use cs2_clipper::finish::{Recorded, finish_all};
 use cs2_clipper::model::Timeline;
 use cs2_clipper::plan::build_plan;
@@ -46,6 +50,10 @@ struct Cli {
 enum AccountCmd {
     /// Show what is set (secrets stay hidden).
     Show,
+    /// Sign in with your e-mail, so your details are kept.
+    Login,
+    /// Sign out and clear your details from this PC.
+    Logout,
     /// Sign in through Steam in the browser to fill in your SteamID64.
     Signin,
     /// Ask for each value in turn. Press Enter to keep the current one.
@@ -522,7 +530,10 @@ pub fn run() -> Result<ExitCode> {
             let store = AccountStore::open(&home);
             match action.unwrap_or(AccountCmd::Show) {
                 AccountCmd::Show => show_account(&home, &store)?,
+                AccountCmd::Login => login(&store)?,
+                AccountCmd::Logout => logout(&store)?,
                 AccountCmd::Signin => {
+                    needs_account(&store)?;
                     println!("Opening the Steam sign in page in your browser…");
                     let id = cs2_clipper::fetch::steam_login::sign_in(
                         &UreqHttp::default(),
@@ -533,6 +544,7 @@ pub fn run() -> Result<ExitCode> {
                     a.steamid = id.to_string();
                     store.save(&a)?;
                     println!("signed in as SteamID64 {id}");
+                    send_changes(&store);
                 }
                 AccountCmd::Set {
                     steamid,
@@ -541,6 +553,10 @@ pub fn run() -> Result<ExitCode> {
                     watch,
                     no_prompt,
                 } => {
+                    let folders = demos.is_some() || watch.is_some();
+                    if !folders || !no_prompt || steamid.is_some() || last_code.is_some() {
+                        needs_account(&store)?;
+                    }
                     let mut a = store.load()?;
                     let path_text = |p: PathBuf| p.display().to_string();
                     if let Some(v) = steamid {
@@ -561,6 +577,7 @@ pub fn run() -> Result<ExitCode> {
                     store.save(&a)?;
                     println!("saved {}", Account::path(&home).display());
                     show_account(&home, &store)?;
+                    send_changes(&store);
                 }
             }
         }
@@ -571,11 +588,13 @@ pub fn run() -> Result<ExitCode> {
         } => {
             let home = cli.home.unwrap_or_else(app_dir);
             let store = AccountStore::open(&home);
+            details_for_now(&store)?;
             let gc: Box<dyn MatchLookup> = match gc_file {
                 Some(f) => Box::new(SavedReply(f)),
                 None => Box::new(InAppGc::new()?),
             };
             let report = steam_once(&home, &store, &file_cfg, gc.as_ref(), max, !no_analyze)?;
+            send_changes(&store);
             if report.problem.is_some() {
                 return Ok(ExitCode::from(2));
             }
@@ -590,6 +609,9 @@ pub fn run() -> Result<ExitCode> {
         } => {
             let home = cli.home.unwrap_or_else(app_dir);
             let store = AccountStore::open(&home);
+            if steam_every.is_some() {
+                details_for_now(&store)?;
+            }
             watch(
                 &home,
                 &store,
@@ -730,6 +752,7 @@ fn watch(
             if let Err(e) = steam_once(home, store, settings, &gc, 20, analyze) {
                 eprintln!("Steam check failed: {e:#}");
             }
+            send_changes(store);
             next_steam = Instant::now() + gap;
         }
         // Two looks, a moment apart, so a file has to stop growing first.
@@ -774,6 +797,12 @@ fn show_account(home: &Path, store: &AccountStore) -> Result<()> {
             s.to_string()
         }
     };
+    let who = match (store.mode(), store.session()) {
+        (Mode::SignedIn, Some(s)) if !s.expired => s.email,
+        (Mode::SignedIn, _) => "signed out, run `cs2clip account login`".into(),
+        _ => "none".into(),
+    };
+    println!("CS Clipper account {who}");
     println!("account file       {}", Account::path(home).display());
     println!("Steam Web API key  {}", set(&a.steam_api_key));
     println!("SteamID64          {}", or_none(&a.steamid));
@@ -784,6 +813,145 @@ fn show_account(home: &Path, store: &AccountStore) -> Result<()> {
     let missing = a.missing_for_steam();
     if !missing.is_empty() {
         println!("\nstill needed for `cs2clip fetch`: {}", missing.join(", "));
+    }
+    Ok(())
+}
+
+/// Without an account Steam details have nowhere to stay.
+fn needs_account(store: &AccountStore) -> Result<()> {
+    match store.mode() {
+        Mode::SignedOut => bail!(
+            r#"Steam details are only kept with an account. Run "cs2clip account login" first."#
+        ),
+        Mode::Undecided if store.load().is_ok() => eprintln!(
+            r#"Open CS Clipper or run "cs2clip account login" to choose how your details are kept."#
+        ),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Steam details for this run: without an account they are asked for, and
+/// forgotten when it ends.
+fn details_for_now(store: &AccountStore) -> Result<()> {
+    if store.mode() != Mode::SignedOut || !std::io::stdin().is_terminal() {
+        return needs_account(store);
+    }
+    println!("Without an account your Steam details are only used for this run.");
+    let mut a = store.load()?;
+    prompt_account(&mut a)?;
+    store.save(&a)
+}
+
+/// The account server, reached with `http`.
+fn cloud(http: &UreqHttp) -> Cloud<'_> {
+    Cloud {
+        http,
+        base: account_server(),
+    }
+}
+
+/// Bring the account up to date. A server that cannot be reached is only
+/// worth a warning: the changes are saved here and go next time.
+fn send_changes(store: &AccountStore) {
+    if store.mode() == Mode::SignedIn
+        && let Err(e) = cloud_sync::sync(store, &cloud(&UreqHttp::default()))
+    {
+        eprintln!("Your account is not up to date: {e}");
+    }
+}
+
+/// Ask for one line. None at the end of the input.
+fn ask_line(label: &str) -> Result<Option<String>> {
+    print!("{label} ");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    let n = std::io::stdin().read_line(&mut line)?;
+    Ok((n > 0).then(|| line.trim().to_string()))
+}
+
+/// Ask for something that cannot be left out.
+fn ask_or_stop(label: &str) -> Result<String> {
+    match ask_line(label)? {
+        Some(v) if !v.is_empty() => Ok(v),
+        _ => bail!("not signed in"),
+    }
+}
+
+fn says_yes(answer: Option<String>) -> bool {
+    answer.is_some_and(|a| matches!(a.to_lowercase().as_str(), "y" | "yes"))
+}
+
+fn login(store: &AccountStore) -> Result<()> {
+    if let Some(s) = store.session().filter(|s| !s.expired) {
+        println!("already signed in as {}", s.email);
+        return Ok(());
+    }
+    // Found out now, not after a code was sent for nothing.
+    store.load()?;
+    let http = UreqHttp::default();
+    let cloud = cloud(&http);
+    println!(
+        "We store your e-mail, and your Steam ID, match history code and clip settings \
+         encrypted.\nPrivacy: https://csclipper.com/#privacy"
+    );
+    let email = ask_or_stop("E-mail:")?;
+    let news = says_yes(ask_line("E-mail me about new versions? [y/N]")?);
+    cloud.send_code(&email)?;
+    println!("Sent to {email}.");
+    let login = loop {
+        let code = ask_or_stop("Code:")?;
+        match cloud.login(&email, &code, news) {
+            Ok(l) => break l,
+            Err(e @ CloudError::WrongCode) => println!("{e}"),
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let (token, email) = (login.token.clone(), login.email.clone());
+    if let Err(e) = finish(store, login) {
+        // Nobody will use this session.
+        let _ = cloud.logout(&token);
+        return Err(e);
+    }
+    println!("signed in as {email}");
+    send_changes(store);
+    Ok(())
+}
+
+fn finish(store: &AccountStore, login: Login) -> Result<()> {
+    let AfterLogin::Choose(login) = cloud_sync::finish_login(store, login)? else {
+        return Ok(());
+    };
+    let keep = loop {
+        let label = "Keep the settings on this PC or in your account? [pc/account]";
+        match ask_or_stop(label)?.to_lowercase().as_str() {
+            "pc" => break Keep::ThisPc,
+            "account" => break Keep::Account,
+            _ => {}
+        }
+    };
+    cloud_sync::choose(store, *login, keep)
+}
+
+fn logout(store: &AccountStore) -> Result<()> {
+    if store.mode() != Mode::SignedIn {
+        println!("not signed in");
+        return Ok(());
+    }
+    let http = UreqHttp::default();
+    let cloud = cloud(&http);
+    let mut r = cloud_sync::sign_out(store, &cloud, false);
+    if r == Err(SignOutError::Unsent) {
+        println!("Your last changes are not in your account yet.");
+        if !says_yes(ask_line("Sign out anyway? [y/N]")?) {
+            bail!("still signed in");
+        }
+        r = cloud_sync::sign_out(store, &cloud, true);
+    }
+    match r {
+        Ok(()) => println!("signed out"),
+        Err(SignOutError::Other(e)) => bail!("{e}"),
+        Err(SignOutError::Unsent) => bail!("still signed in"),
     }
     Ok(())
 }
