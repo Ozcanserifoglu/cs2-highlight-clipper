@@ -232,7 +232,7 @@ Demos that were already in the folder are left alone. **Import demos already the
 
 Another PC gets your settings when you sign in there, and changes made offline are sent the next time the server can be reached. **Sign out** clears your details from this PC and **Delete account** removes everything the server has. The server's code and what it stores are in [account/](account/README.md); `CS2CLIP_ACCOUNT_SERVER` points the app at another one. The app only talks to it once you sign in.
 
-Each analysed demo gets a `<name>.moments.json` next to it with the full ranked list. **Open** in the app shows it with the player from `account.toml` already picked.
+Each analysed demo gets a `<name>.moments.json` next to it with the full ranked list. **Open** in the app shows it with you already picked, when the app knows your SteamID.
 
 ## The command line
 

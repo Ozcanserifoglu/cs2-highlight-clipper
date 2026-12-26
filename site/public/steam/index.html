@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Signing in to CS Clipper</title>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#17120e;color:#f1e4cc;font:17px/1.6 system-ui,"Segoe UI",Roboto,Arial,sans-serif;text-align:center}
+main{padding:32px 20px;max-width:30em}
+img{display:block;margin:0 auto 20px}
+h1{font-size:26px;line-height:1.2;margin:0 0 8px}
+p{margin:0;color:#c3ad8f}
+</style>
+</head>
+<body>
+<main>
+<img src="/icon-192.png" width="72" height="72" alt="">
+<h1 id="title">Going back to CS Clipper</h1>
+<p id="text">This takes a moment. Keep the app open.</p>
+<noscript><p>Turn on JavaScript for this page, then sign in from the app again.</p></noscript>
+</main>
+<script>
+// Steam sends the browser here after "Sign in through Steam". CS Clipper waits
+// for the answer on a port of this PC, so pass it on there, and only there.
+// Nothing is kept: the app asks Steam itself whether the answer is real.
+var port = new URLSearchParams(location.search).get("port");
+if (/^[1-9]\d{3,4}$/.test(port) && Number(port) >= 1024 && Number(port) <= 65535) {
+  location.replace("http://127.0.0.1:" + port + "/callback" + location.search);
+} else {
+  document.getElementById("title").textContent = "Nothing to do here";
+  document.getElementById("text").textContent = "This page only opens after signing in through Steam from the app.";
+}
+</script>
+</body>
+</html>

@@ -52,7 +52,8 @@ export default function Privacy() {
             <p>
               Steam, that small server and Valve's demo servers, to find and download your matches. GitHub, once at
               start, to see if there is a newer version, and once more to download ffmpeg before your first recording.
-              The account server, only if you sign in with your e-mail. That is the whole list, and the{" "}
+              The account server, only if you sign in with your e-mail. When you sign in through Steam, your browser
+              comes back by way of csclipper.com, which passes your SteamID on to the app and does not save it. That is the whole list, and the{" "}
               <a href={REPO_URL}>source code</a> is public if you want to check.
             </p>
             <p>

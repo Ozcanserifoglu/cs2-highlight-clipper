@@ -2,10 +2,14 @@
 //! to look it up.
 //!
 //! This is Steam's OpenID 2.0 sign in, the same one websites use. The app
-//! opens Steam's sign in page in the browser with a return address on this
-//! PC, catches the redirect on a one-shot local server, and asks Steam to
-//! confirm the answer (`check_authentication`). The app never sees the
-//! password; Steam only tells it which account signed in.
+//! opens Steam's sign in page in the browser, catches the answer on a
+//! one-shot local server, and asks Steam to confirm it
+//! (`check_authentication`). The app never sees the password; Steam only
+//! tells it which account signed in.
+//!
+//! Steam shows players the address they sign in to. So that it reads
+//! csclipper.com and not 127.0.0.1, Steam sends the browser to a small page
+//! there (`site/public/steam/index.html`), which passes it on to this PC.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -16,21 +20,24 @@ use anyhow::{Context, Result, anyhow, bail};
 use super::net::{Http, read_text};
 
 pub const OPENID_URL: &str = "https://steamcommunity.com/openid/login";
+/// The site Steam names on its page.
+const SITE: &str = "https://csclipper.com";
 const NS: &str = "http://specs.openid.net/auth/2.0";
 const SELECT: &str = "http://specs.openid.net/auth/2.0/identifier_select";
 const ID_PREFIX: &str = "https://steamcommunity.com/openid/id/";
 
+/// Where Steam sends the browser after the sign in.
+fn return_address(port: u16) -> String {
+    format!("{SITE}/steam/?port={port}")
+}
+
 /// The Steam page to open, sending the browser back to `return_to`.
 pub fn login_url(return_to: &str) -> String {
-    let realm = return_to
-        .find("/callback")
-        .map(|i| &return_to[..i])
-        .unwrap_or(return_to);
     let q: String = form_urlencoded::Serializer::new(String::new())
         .append_pair("openid.ns", NS)
         .append_pair("openid.mode", "checkid_setup")
         .append_pair("openid.return_to", return_to)
-        .append_pair("openid.realm", realm)
+        .append_pair("openid.realm", SITE)
         .append_pair("openid.identity", SELECT)
         .append_pair("openid.claimed_id", SELECT)
         .finish();
@@ -154,10 +161,7 @@ pub fn sign_in(
 ) -> Result<u64> {
     let listener = TcpListener::bind("127.0.0.1:0").context("opening a local port")?;
     listener.set_nonblocking(true)?;
-    let return_to = format!(
-        "http://127.0.0.1:{}/callback",
-        listener.local_addr()?.port()
-    );
+    let return_to = return_address(listener.local_addr()?.port());
     open(&login_url(&return_to))?;
     let start = Instant::now();
     loop {
@@ -228,10 +232,14 @@ mod tests {
 
     #[test]
     fn login_url_asks_steam_to_pick_the_account() {
-        let u = login_url("http://127.0.0.1:5000/callback");
+        let u = login_url(&return_address(5000));
         assert!(u.starts_with(OPENID_URL));
         assert!(u.contains("openid.mode=checkid_setup"));
-        assert!(u.contains("openid.realm=http%3A%2F%2F127.0.0.1%3A5000&"));
+        // Steam shows the realm: "Sign into csclipper.com".
+        assert!(u.contains("openid.realm=https%3A%2F%2Fcsclipper.com&"));
+        assert!(
+            u.contains("openid.return_to=https%3A%2F%2Fcsclipper.com%2Fsteam%2F%3Fport%3D5000&")
+        );
         assert!(u.contains("identifier_select"));
     }
 
@@ -300,12 +308,9 @@ mod tests {
             let query: String = form_urlencoded::Serializer::new(String::new())
                 .extend_pairs(answer(&return_to, "76561198000000042"))
                 .finish();
+            // The page there sends the whole query on to this port.
             let port = return_to
-                .split(':')
-                .nth(2)
-                .unwrap()
-                .split('/')
-                .next()
+                .strip_prefix("https://csclipper.com/steam/?port=")
                 .unwrap()
                 .to_string();
             std::thread::spawn(move || {
@@ -313,7 +318,11 @@ mod tests {
                 let mut s = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
                 s.write_all(b"GET /favicon.ico HTTP/1.1\r\n\r\n").unwrap();
                 let mut s = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
-                write!(s, "GET /callback?{query} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+                write!(
+                    s,
+                    "GET /callback?port={port}&{query} HTTP/1.1\r\nHost: x\r\n\r\n"
+                )
+                .unwrap();
                 let mut page = String::new();
                 s.read_to_string(&mut page).unwrap();
                 assert!(page.contains("Signed in"));
