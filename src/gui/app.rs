@@ -703,6 +703,19 @@ impl ClipperApp {
         });
     }
 
+    /// Without an account, what is typed but not saved goes along too: saving
+    /// it writes nothing to the disk.
+    fn save_for_restart(&mut self) {
+        if self.account_view.signed_out() {
+            self.matches.save_typing();
+        }
+    }
+
+    fn close_for_restart(&mut self, ctx: &egui::Context) {
+        self.closing_for_restart = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     fn install_banner(&mut self, ui: &mut egui::Ui) {
         if !self.install.show {
             return;
@@ -739,6 +752,7 @@ impl ClipperApp {
         }
         if install {
             self.install.problem = None;
+            self.save_for_restart();
             let installed = std::env::current_exe()
                 .map_err(anyhow::Error::from)
                 .and_then(|exe| {
@@ -756,8 +770,8 @@ impl ClipperApp {
                     ))
                 }
                 Ok(i) if !i.failed.is_empty() => self.install.problem = Some(shortcut_problem(&i)),
-                Ok(i) => match std::process::Command::new(&i.exe).spawn() {
-                    Ok(_) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                Ok(i) => match super::handover::start(&i.exe, &self.matches.store) {
+                    Ok(()) => self.close_for_restart(ui.ctx()),
                     Err(e) => {
                         self.install.problem = Some(Problem::new(
                             "CS Clipper is installed, but the new copy did not start. Open it from the shortcut.",
@@ -838,7 +852,10 @@ impl ClipperApp {
             self.updater.install(&ctx);
         }
         if restart {
-            self.updater.restart(&ctx);
+            self.save_for_restart();
+            if self.updater.restart(&self.matches.store) {
+                self.close_for_restart(&ctx);
+            }
         }
         if close {
             self.updater.dismissed = true;

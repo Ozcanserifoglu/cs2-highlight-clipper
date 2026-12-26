@@ -5,8 +5,11 @@ use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui;
 
+use cs2_clipper::fetch::AccountStore;
 use cs2_clipper::fetch::net::UreqHttp;
 use cs2_clipper::update::{self, Check, Release};
+
+use super::handover;
 
 enum State {
     Idle,
@@ -94,13 +97,10 @@ impl Updater {
         self.state = State::Installing(rx);
     }
 
-    /// Start the new program and close this one.
-    pub fn restart(&self, ctx: &egui::Context) {
-        if let State::Installed(exe) = &self.state
-            && std::process::Command::new(exe).spawn().is_ok()
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
+    /// Start the new program with the details in `store`. True when this one
+    /// can close.
+    pub fn restart(&self, store: &AccountStore) -> bool {
+        matches!(&self.state, State::Installed(exe) if handover::start(exe, store).is_ok())
     }
 
     pub fn poll(&mut self) {

@@ -6,6 +6,7 @@ mod account;
 mod app;
 mod clips;
 mod editor;
+mod handover;
 mod matches;
 mod overlay;
 mod theme;
@@ -22,6 +23,8 @@ use eframe::egui;
 pub struct Start {
     pub demo: Option<PathBuf>,
     pub config: Option<PathBuf>,
+    /// The copy of the app before this one sends its details.
+    pub handover: bool,
 }
 
 impl Start {
@@ -31,12 +34,14 @@ impl Start {
         let mut start = Start {
             demo: None,
             config: None,
+            handover: false,
         };
         let mut it = args.iter();
         while let Some(a) = it.next() {
             let s = a.to_string_lossy();
             match s.as_ref() {
                 "--gui" => {}
+                handover::FLAG => start.handover = true,
                 "--config" => start.config = Some(PathBuf::from(it.next()?)),
                 _ if s.starts_with('-') => return None,
                 _ if commands.iter().any(|c| *c == s) => return None,
@@ -85,12 +90,15 @@ pub fn run(start: Start) -> ExitCode {
         ..Default::default()
     };
     let demo = start.demo;
+    let mut app = app::ClipperApp::new(settings, settings_path);
+    if start.handover {
+        handover::take(std::io::stdin(), &app.matches.store);
+    }
     let result = eframe::run_native(
         "cs2clip",
         options,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
-            let mut app = app::ClipperApp::new(settings, settings_path);
             if let Some(e) = settings_error {
                 app.status = Some((e, true));
             }
@@ -122,6 +130,12 @@ mod tests {
     fn start(args: &[&str]) -> Option<Start> {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
         Start::from_args(&args, &["analyze".into(), "fetch".into(), "help".into()])
+    }
+
+    #[test]
+    fn handover_flag_opens_the_app() {
+        assert!(start(&["--handover"]).unwrap().handover);
+        assert!(!start(&[]).unwrap().handover);
     }
 
     #[test]
