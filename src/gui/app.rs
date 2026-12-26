@@ -621,8 +621,7 @@ impl ClipperApp {
         ui.add_space(10.0);
         if later {
             self.install.show = false;
-            self.matches.account.install_hidden = true;
-            let _ = self.matches.account.save(&self.matches.home);
+            self.matches.remember(|a| a.install_hidden = true);
         }
         if install {
             self.install.problem = None;

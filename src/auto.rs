@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::best::{self, Candidate};
 use crate::config::Settings;
-use crate::fetch::{Account, Library, Status, now_secs};
+use crate::fetch::{AccountStore, Library, Status, now_secs};
 use crate::record::{CANCELLED, record_and_finish};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,11 +112,12 @@ pub fn match_dir(clips: &Path, demo: &Path) -> PathBuf {
 /// Make the clips of pending matches. Returns a line for the user.
 pub fn run(
     home: &Path,
+    store: &AccountStore,
     settings: &Settings,
     cancel: Arc<AtomicBool>,
     log: &mut dyn FnMut(&str),
 ) -> Result<String> {
-    let account = Account::load(home)?;
+    let account = store.load()?;
     let settings = &account.recording_settings(settings);
     let mut lib = Library::load(home)?;
     let work = pending(&lib, &settings.auto);
@@ -241,6 +242,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let line = run(
             dir.path(),
+            &AccountStore::open(dir.path()),
             &Settings::default(),
             Arc::new(AtomicBool::new(false)),
             &mut |_| {},

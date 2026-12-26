@@ -16,7 +16,7 @@ use cs2_clipper::fetch::net::UreqHttp;
 use cs2_clipper::fetch::steamgc::{InAppGc, lookup_in_this_process};
 use cs2_clipper::fetch::sync::{Ctx, check_steam, import_file};
 use cs2_clipper::fetch::watch::FolderWatcher;
-use cs2_clipper::fetch::{Account, Library, Status, app_dir, date, now_secs};
+use cs2_clipper::fetch::{Account, AccountStore, Library, Status, app_dir, date, now_secs};
 use cs2_clipper::finish::{Recorded, finish_all};
 use cs2_clipper::model::Timeline;
 use cs2_clipper::plan::build_plan;
@@ -519,8 +519,9 @@ pub fn run() -> Result<ExitCode> {
         Cmd::Config => print!("{}", file_cfg.to_toml()),
         Cmd::Account { action } => {
             let home = cli.home.unwrap_or_else(app_dir);
+            let store = AccountStore::open(&home);
             match action.unwrap_or(AccountCmd::Show) {
-                AccountCmd::Show => show_account(&home)?,
+                AccountCmd::Show => show_account(&home, &store)?,
                 AccountCmd::Signin => {
                     println!("Opening the Steam sign in page in your browser…");
                     let id = cs2_clipper::fetch::steam_login::sign_in(
@@ -528,9 +529,9 @@ pub fn run() -> Result<ExitCode> {
                         &mut |url| cs2_clipper::fetch::steam_login::open_browser(url),
                         Duration::from_secs(300),
                     )?;
-                    let mut a = Account::load(&home)?;
+                    let mut a = store.load()?;
                     a.steamid = id.to_string();
-                    a.save(&home)?;
+                    store.save(&a)?;
                     println!("signed in as SteamID64 {id}");
                 }
                 AccountCmd::Set {
@@ -540,7 +541,7 @@ pub fn run() -> Result<ExitCode> {
                     watch,
                     no_prompt,
                 } => {
-                    let mut a = Account::load(&home)?;
+                    let mut a = store.load()?;
                     let path_text = |p: PathBuf| p.display().to_string();
                     if let Some(v) = steamid {
                         a.steamid = v;
@@ -557,9 +558,9 @@ pub fn run() -> Result<ExitCode> {
                     if !no_prompt {
                         prompt_account(&mut a)?;
                     }
-                    a.save(&home)?;
+                    store.save(&a)?;
                     println!("saved {}", Account::path(&home).display());
-                    show_account(&home)?;
+                    show_account(&home, &store)?;
                 }
             }
         }
@@ -569,11 +570,12 @@ pub fn run() -> Result<ExitCode> {
             gc_file,
         } => {
             let home = cli.home.unwrap_or_else(app_dir);
+            let store = AccountStore::open(&home);
             let gc: Box<dyn MatchLookup> = match gc_file {
                 Some(f) => Box::new(SavedReply(f)),
                 None => Box::new(InAppGc::new()?),
             };
-            let report = steam_once(&home, &file_cfg, gc.as_ref(), max, !no_analyze)?;
+            let report = steam_once(&home, &store, &file_cfg, gc.as_ref(), max, !no_analyze)?;
             if report.problem.is_some() {
                 return Ok(ExitCode::from(2));
             }
@@ -587,8 +589,10 @@ pub fn run() -> Result<ExitCode> {
             once,
         } => {
             let home = cli.home.unwrap_or_else(app_dir);
+            let store = AccountStore::open(&home);
             watch(
                 &home,
+                &store,
                 &file_cfg,
                 dir,
                 Duration::from_secs(every.max(1)),
@@ -669,6 +673,7 @@ fn log_line(line: &str) {
 
 fn steam_once(
     home: &Path,
+    store: &AccountStore,
     settings: &Settings,
     gc: &dyn MatchLookup,
     max: usize,
@@ -678,6 +683,7 @@ fn steam_once(
     let mut log = log_line;
     check_steam(&mut Ctx {
         dir: home,
+        store,
         http: &http,
         gc,
         settings,
@@ -693,6 +699,7 @@ fn steam_once(
 #[allow(clippy::too_many_arguments)]
 fn watch(
     home: &Path,
+    store: &AccountStore,
     settings: &Settings,
     dir: Option<PathBuf>,
     every: Duration,
@@ -701,7 +708,7 @@ fn watch(
     analyze: bool,
     once: bool,
 ) -> Result<()> {
-    let account = Account::load(home)?;
+    let account = store.load()?;
     let dir = dir.unwrap_or_else(|| account.watch_dir());
     let mut watcher = FolderWatcher::new(&dir, existing)?;
     let http = UreqHttp::default();
@@ -720,7 +727,7 @@ fn watch(
         if let Some(gap) = steam_every
             && Instant::now() >= next_steam
         {
-            if let Err(e) = steam_once(home, settings, &gc, 20, analyze) {
+            if let Err(e) = steam_once(home, store, settings, &gc, 20, analyze) {
                 eprintln!("Steam check failed: {e:#}");
             }
             next_steam = Instant::now() + gap;
@@ -731,6 +738,7 @@ fn watch(
                 let mut log = log_line;
                 let mut ctx = Ctx {
                     dir: home,
+                    store,
                     http: &http,
                     gc: &gc,
                     settings,
@@ -756,8 +764,8 @@ fn watch(
     }
 }
 
-fn show_account(home: &Path) -> Result<()> {
-    let a = Account::load(home)?;
+fn show_account(home: &Path, store: &AccountStore) -> Result<()> {
+    let a = store.load()?;
     let set = |s: &str| if s.is_empty() { "not set" } else { "set" };
     let or_none = |s: &str| {
         if s.is_empty() {

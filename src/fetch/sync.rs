@@ -16,6 +16,7 @@ use crate::fetch::gc::{MatchLookup, Replay, demo_file_name, find_replay, recent_
 use crate::fetch::library::{ANALYSIS, Entry, Library, Source, Status, Summary};
 use crate::fetch::net::{Body, Http, read_text};
 use crate::fetch::steam::{Scan, ScanRequest, ScanStop, scan_new_codes};
+use crate::fetch::store::AccountStore;
 use crate::fetch::unpack::{unpack_file, unpack_reader_to_file};
 use crate::fetch::{now_secs, redact};
 use crate::parse;
@@ -27,8 +28,10 @@ pub const KEEP_DAYS: u64 = 31;
 pub const LIST_DAYS: u64 = 30;
 
 pub struct Ctx<'a> {
-    /// App folder with `account.toml` and `library.json`.
+    /// App folder with `library.json`.
     pub dir: &'a Path,
+    /// The player's details.
+    pub store: &'a AccountStore,
     pub http: &'a dyn Http,
     pub gc: &'a dyn MatchLookup,
     pub settings: &'a Settings,
@@ -316,7 +319,7 @@ fn stop(text: &str) -> String {
 /// from before, like the ones after a share code the player pasted, only go
 /// on the list. Their demos come with [`fetch_demos`].
 pub fn check_steam(ctx: &mut Ctx) -> Result<Report> {
-    let mut account = Account::load(ctx.dir)?;
+    let mut account = ctx.store.load()?;
     let missing = account.missing_for_steam();
     if !missing.is_empty() {
         bail!("fill in first: {}", missing.join(", "));
@@ -506,7 +509,13 @@ pub fn check_steam(ctx: &mut Ctx) -> Result<Report> {
         lib.caught_up_to = Some(account.last_share_code.clone());
     }
     lib.save(ctx.dir)?;
-    account.save(ctx.dir)?;
+    // Only the code: other details can have changed while Steam was asked, and
+    // the code belongs to this player alone.
+    ctx.store.update(|now| {
+        if now.steamid == account.steamid {
+            now.last_share_code.clone_from(&account.last_share_code);
+        }
+    })?;
     (ctx.log)(&match report.new_codes {
         0 => "No new matches on Steam".to_string(),
         n => format!("Steam lists {n} new match(es)"),
@@ -615,7 +624,7 @@ fn download_all(
 /// Get the demos of listed matches the player picked. What cannot be had yet
 /// waits until the player asks again, or until the next download run.
 pub fn fetch_demos(ctx: &mut Ctx, keys: &[String]) -> Result<Report> {
-    let account = Account::load(ctx.dir)?;
+    let account = ctx.store.load()?;
     let mut lib = Library::load(ctx.dir)?;
     let mut picked = Vec::new();
     for e in lib.entries.iter_mut() {
@@ -759,7 +768,7 @@ fn fetch_valve(
 /// Copy (and unpack) a demo from the watched folder into the demos folder,
 /// add it to the library and analyse it. Files already imported are skipped.
 pub fn import_file(ctx: &mut Ctx, src: &Path) -> Result<Entry> {
-    let account = Account::load(ctx.dir)?;
+    let account = ctx.store.load()?;
     let mut lib = Library::load(ctx.dir)?;
     let meta = std::fs::metadata(src).with_context(|| format!("reading {}", src.display()))?;
     let name = src
@@ -807,7 +816,7 @@ pub fn import_file(ctx: &mut Ctx, src: &Path) -> Result<Entry> {
 
 /// Analyse an entry again (after changing the settings, say).
 pub fn reanalyze(ctx: &mut Ctx, key: &str) -> Result<Entry> {
-    let account = Account::load(ctx.dir)?;
+    let account = ctx.store.load()?;
     let mut lib = Library::load(ctx.dir)?;
     let Some(entry) = lib.get_mut(key) else {
         bail!("{key} is not in the library");
@@ -835,6 +844,7 @@ pub fn outdated(lib: &Library) -> Vec<String> {
 /// read stays as it was. Returns how many were read.
 pub fn refresh_analyses(
     dir: &Path,
+    store: &AccountStore,
     settings: &Settings,
     log: &mut dyn FnMut(&str),
 ) -> Result<usize> {
@@ -852,7 +862,7 @@ pub fn refresh_analyses(
         let (Some(demo), Some(old)) = (&e.demo, &e.summary) else {
             continue;
         };
-        let steamid = Account::load(dir)?.steamid.trim().to_string();
+        let steamid = store.load()?.steamid.trim().to_string();
         let player = Some(steamid)
             .filter(|s| !s.is_empty())
             .or_else(|| old.player.clone());
@@ -941,6 +951,7 @@ mod tests {
         let mut log = |l: &str| lines.push(l.to_string());
         let r = check_steam(&mut Ctx {
             dir,
+            store: &AccountStore::open(dir),
             http,
             gc,
             settings: &settings,
@@ -982,6 +993,46 @@ mod tests {
 
         let all = lines.join("\n");
         assert!(!all.contains("SECRETKEY123") && !all.contains("AAAA-BBBBB-CCCC"));
+    }
+
+    #[test]
+    fn a_check_without_an_account_moves_the_code_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = account(dir.path());
+        std::fs::remove_file(Account::path(dir.path())).unwrap();
+        let store = AccountStore::open(dir.path());
+        store.save(&a).unwrap();
+        let http = FakeHttp::new(vec![next(NEW), latest()]);
+        let settings = Settings::default();
+        // Something else is saved while the check runs, and stays.
+        let mut once = true;
+        check_steam(&mut Ctx {
+            dir: dir.path(),
+            store: &store,
+            http: &http,
+            gc: &NoSteam,
+            settings: &settings,
+            download: false,
+            analyze: true,
+            max_codes: 20,
+            pause: Duration::ZERO,
+            log: &mut |_| {
+                if std::mem::take(&mut once) {
+                    store.update(|a| a.hud = "full".into()).unwrap();
+                }
+            },
+            on: &mut |_| {},
+        })
+        .unwrap();
+        let now = store.load().unwrap();
+        assert_eq!(now.last_share_code, NEW);
+        assert_eq!(now.hud, "full");
+        for f in std::fs::read_dir(dir.path()).unwrap() {
+            let text = std::fs::read_to_string(f.unwrap().path()).unwrap();
+            for private in ["AAAA-BBBBB-CCCC", "76561198000000001", "SECRETKEY123"] {
+                assert!(!text.contains(private), "{private}");
+            }
+        }
     }
 
     /// Has a recent list, and knows single matches: their hours of age.
@@ -1068,6 +1119,7 @@ mod tests {
         let asked = &http.urls;
         let r = check_steam(&mut Ctx {
             dir: dir.path(),
+            store: &AccountStore::open(dir.path()),
             http: &http,
             gc: &gc,
             settings: &settings,
@@ -1111,6 +1163,7 @@ mod tests {
         let settings = Settings::default();
         let r = check_steam(&mut Ctx {
             dir: dir.path(),
+            store: &AccountStore::open(dir.path()),
             http: &FakeHttp::new(vec![latest()]),
             gc: &gc,
             settings: &settings,
@@ -1235,6 +1288,7 @@ mod tests {
         let check = |http: &FakeHttp| {
             check_steam(&mut Ctx {
                 dir: dir.path(),
+                store: &AccountStore::open(dir.path()),
                 http,
                 gc: &gc,
                 settings: &settings,
@@ -1284,6 +1338,7 @@ mod tests {
         let r = fetch_demos(
             &mut Ctx {
                 dir: dir.path(),
+                store: &AccountStore::open(dir.path()),
                 http: &http,
                 gc: &FakeGc(match_list(99, Some(URL), 3)),
                 settings: &settings,
@@ -1440,6 +1495,7 @@ mod tests {
         let mut log = |_: &str| {};
         let mut ctx = Ctx {
             dir: dir.path(),
+            store: &AccountStore::open(dir.path()),
             http: &http,
             gc: &gc,
             settings: &settings,
@@ -1566,7 +1622,13 @@ mod tests {
         lib.save(dir.path()).unwrap();
         assert_eq!(outdated(&lib), ["old"]);
         // One that cannot be read keeps what it had.
-        let n = refresh_analyses(dir.path(), &Settings::default(), &mut |_| {}).unwrap();
+        let n = refresh_analyses(
+            dir.path(),
+            &AccountStore::open(dir.path()),
+            &Settings::default(),
+            &mut |_| {},
+        )
+        .unwrap();
         assert_eq!(n, 0);
         assert_eq!(Library::load(dir.path()).unwrap(), lib);
     }

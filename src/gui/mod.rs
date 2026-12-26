@@ -94,8 +94,7 @@ pub fn run(start: Start) -> ExitCode {
                 app.status = Some((e, true));
             }
             app.install.show = cfg!(windows)
-                && !cs2_clipper::fetch::Account::load(&cs2_clipper::fetch::app_dir())
-                    .is_ok_and(|a| a.install_hidden)
+                && !app.matches.store.load().is_ok_and(|a| a.install_hidden)
                 && std::env::current_exe().is_ok_and(|e| !cs2_clipper::install::is_installed(&e));
             if let Some(d) = demo {
                 app.open(d, &cc.egui_ctx);

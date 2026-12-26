@@ -176,8 +176,11 @@ fn matches_screen_asks_for_steam_details() {
     h.run();
     h.get_by_label("Save").click();
     h.run();
-    let saved = cs2_clipper::fetch::Account::load(home.path()).unwrap();
+    let saved = h.state().matches.store.load().unwrap();
     assert_eq!(saved.steamid, "76561198000000001");
+    assert_eq!(h.state().matches.account.steamid, "76561198000000001");
+    // Without an account nothing of it is written down.
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -527,7 +530,6 @@ fn editor_plays_and_saves_a_cut() {
 
 #[test]
 fn overlay_page_keeps_what_is_picked() {
-    use cs2_clipper::fetch::account::Account;
     use cs2_clipper::overlay::{CaptionLook, Motion, Picture};
     let home = tempfile::tempdir().unwrap();
     let mut h = harness(matches_app(home.path()));
@@ -537,7 +539,7 @@ fn overlay_page_keeps_what_is_picked() {
     assert_eq!(h.state().view, View::Overlay);
     h.get_by_label("Overlay preview");
     // Looking at the page changes nothing.
-    assert!(Account::load(home.path()).unwrap().overlay.is_none());
+    assert!(h.state().matches.store.load().unwrap().overlay.is_none());
     h.get_by_label("Punch").click();
     h.run_steps(3);
     h.get_by_label("Glitch").click();
@@ -546,7 +548,7 @@ fn overlay_page_keeps_what_is_picked() {
     h.run_steps(3);
     h.get_by_label("Text").click();
     h.run_steps(3);
-    let o = Account::load(home.path()).unwrap().overlay.unwrap();
+    let o = h.state().matches.store.load().unwrap().overlay.unwrap();
     assert_eq!(o.look, CaptionLook::Punch);
     assert_eq!(o.motion, Motion::Glitch);
     assert_eq!(o.watermark.picture, Picture::Text);
@@ -564,12 +566,20 @@ fn overlay_page_keeps_what_is_picked() {
     assert!(o.outro);
     h.get_by_label("End with the CS Clipper logo").click();
     h.run_steps(3);
-    assert!(!Account::load(home.path()).unwrap().overlay.unwrap().outro);
+    assert!(
+        !h.state()
+            .matches
+            .store
+            .load()
+            .unwrap()
+            .overlay
+            .unwrap()
+            .outro
+    );
 }
 
 #[test]
 fn whole_clips_can_be_chosen() {
-    use cs2_clipper::fetch::account::Account;
     let home = tempfile::tempdir().unwrap();
     let mut app = matches_app(home.path());
     app.view = View::Matches;
@@ -584,7 +594,7 @@ fn whole_clips_can_be_chosen() {
         .click_accesskit();
     h.run_steps(3);
     assert!(!used(&h));
-    assert_eq!(Account::load(home.path()).unwrap().cut, Some(false));
+    assert_eq!(h.state().matches.store.load().unwrap().cut, Some(false));
 }
 
 /// Everything on the page is inside the window, and `right`, the side panel's

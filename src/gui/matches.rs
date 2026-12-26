@@ -21,7 +21,9 @@ use cs2_clipper::fetch::steamgc::InAppGc;
 use cs2_clipper::fetch::sync::{Ctx, check_steam, fetch_demos, import_file};
 use cs2_clipper::fetch::sync::{outdated, refresh_analyses};
 use cs2_clipper::fetch::watch::FolderWatcher;
-use cs2_clipper::fetch::{Account, Entry, Event, Library, Outcome, Source, Status, Step, app_dir};
+use cs2_clipper::fetch::{
+    Account, AccountStore, Entry, Event, Library, Outcome, Source, Status, Step, app_dir,
+};
 use cs2_clipper::install::{self, Place};
 use cs2_clipper::plan::RecordingPlan;
 use cs2_clipper::record::record_and_finish;
@@ -90,6 +92,8 @@ struct Job {
 
 pub struct MatchesView {
     pub home: PathBuf,
+    /// Where the player's details are kept.
+    pub store: AccountStore,
     loaded: bool,
     /// What the form shows; saved before every check.
     pub account: Account,
@@ -147,8 +151,15 @@ pub const BEST_N: usize = 5;
 
 impl Default for MatchesView {
     fn default() -> Self {
+        // Tests must not read this PC's own details.
+        let home = if cfg!(test) {
+            std::env::temp_dir().join("cs2clip-no-such-folder")
+        } else {
+            app_dir()
+        };
         MatchesView {
-            home: app_dir(),
+            store: AccountStore::open(&home),
+            home,
             loaded: false,
             account: Account::default(),
             saved: Account::default(),
@@ -182,6 +193,7 @@ impl MatchesView {
     #[cfg(test)]
     pub fn new(home: PathBuf) -> Self {
         let mut v = MatchesView {
+            store: AccountStore::open(&home),
             home,
             ..Default::default()
         };
@@ -204,7 +216,7 @@ impl MatchesView {
                 *slot.lock().unwrap() = Some(found);
             });
         }
-        match Account::load(&self.home) {
+        match self.store.load() {
             Ok(a) => {
                 self.account = a.clone();
                 self.saved = a;
@@ -290,8 +302,9 @@ impl MatchesView {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         let settings = settings.clone();
+        let store = self.store.clone();
         self.start_rec(ctx, true, move |home, log| {
-            auto::run(home, &settings, flag, log).map_err(|e| format!("{e:#}"))
+            auto::run(home, &store, &settings, flag, log).map_err(|e| format!("{e:#}"))
         });
         self.rec_cancel = Some(cancel);
     }
@@ -370,7 +383,7 @@ impl MatchesView {
     }
 
     fn save_account(&mut self) -> bool {
-        match self.account.save(&self.home) {
+        match self.store.save(&self.account) {
             Ok(()) => {
                 self.saved = self.account.clone();
                 true
@@ -379,6 +392,15 @@ impl MatchesView {
                 self.message = Some((format!("Could not save: {e:#}"), true));
                 false
             }
+        }
+    }
+
+    /// Keep an answer the player gave, apart from what is typed in the form.
+    pub fn remember(&mut self, f: impl Fn(&mut Account)) {
+        f(&mut self.account);
+        f(&mut self.saved);
+        if let Err(e) = self.store.update(f) {
+            self.message = Some((format!("Could not save: {e:#}"), true));
         }
     }
 
@@ -411,7 +433,8 @@ impl MatchesView {
         if self.busy() || !self.save_account() {
             return;
         }
-        self.start(ctx, move |home, log, _| {
+        let store = self.store.clone();
+        self.start(ctx, move |_, log, _| {
             log("Waiting for the Steam sign in in your browser");
             let id = steam_login::sign_in(
                 &UreqHttp::default(),
@@ -419,9 +442,9 @@ impl MatchesView {
                 Duration::from_secs(300),
             )
             .map_err(|e| format!("{e:#}"))?;
-            let mut a = Account::load(home).map_err(|e| format!("{e:#}"))?;
-            a.steamid = id.to_string();
-            a.save(home).map_err(|e| format!("{e:#}"))?;
+            store
+                .update(|a| a.steamid = id.to_string())
+                .map_err(|e| format!("{e:#}"))?;
             Ok(format!("Signed in through Steam as {id}"))
         });
     }
@@ -431,12 +454,14 @@ impl MatchesView {
             return;
         }
         let settings = settings.clone();
+        let store = self.store.clone();
         self.checking = true;
         self.start(ctx, move |home, log, on| {
             let http = UreqHttp::default();
             let gc = InAppGc::new().map_err(|e| format!("{e:#}"))?;
             check_steam(&mut Ctx {
                 dir: home,
+                store: &store,
                 http: &http,
                 gc: &gc,
                 settings: &settings,
@@ -468,6 +493,7 @@ impl MatchesView {
             return;
         }
         let settings = settings.clone();
+        let store = self.store.clone();
         self.getting = Some((key.clone(), Step::Asking));
         self.start(ctx, move |home, log, on| {
             let http = UreqHttp::default();
@@ -475,6 +501,7 @@ impl MatchesView {
             let r = fetch_demos(
                 &mut Ctx {
                     dir: home,
+                    store: &store,
                     http: &http,
                     gc: &gc,
                     settings: &settings,
@@ -512,6 +539,7 @@ impl MatchesView {
             return;
         }
         let settings = settings.clone();
+        let store = self.store.clone();
         self.start(ctx, move |home, log, on| {
             let http = UreqHttp::default();
             // Imports never ask Steam.
@@ -522,6 +550,7 @@ impl MatchesView {
                 let r = import_file(
                     &mut Ctx {
                         dir: home,
+                        store: &store,
                         http: &http,
                         gc: &gc,
                         settings: &settings,
@@ -603,7 +632,7 @@ impl MatchesView {
                 };
                 // The check moves the last share code on; the sign in sets
                 // the SteamID.
-                if let Ok(a) = Account::load(&self.home) {
+                if let Ok(a) = self.store.load() {
                     self.account.last_share_code = a.last_share_code.clone();
                     self.saved.last_share_code = a.last_share_code;
                     self.account.steamid = a.steamid.clone();
@@ -661,8 +690,9 @@ impl MatchesView {
             self.refreshed = true;
             if !outdated(&self.library).is_empty() {
                 let settings = settings.clone();
+                let store = self.store.clone();
                 self.start(ctx, move |home, log, _| {
-                    refresh_analyses(home, &settings, log)
+                    refresh_analyses(home, &store, &settings, log)
                         .map(|_| String::new())
                         .map_err(|e| format!("{e:#}"))
                 });
