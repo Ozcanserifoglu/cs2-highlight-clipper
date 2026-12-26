@@ -30,6 +30,15 @@ test("sends a six digit code that is not stored as text", async () => {
   assert.equal(s.mails[0].from, "CS Clipper <account@csclipper.com>");
   assert.equal(s.mails[0].auth, "Bearer re_test");
   assert.match(s.mails[0].text, /^Your CS Clipper code is \d{6}\.\n/);
+  // The designed mail says the same as the plain one.
+  const { html } = s.mails[0];
+  assert.ok(html.startsWith("<!doctype html>"));
+  assert.ok(html.includes(`>${s.code()}</`));
+  assert.match(html, /works for 10 minutes/);
+  assert.match(html, /Never share it/);
+  // Pictures come from our own site only, and nothing tracks the reader.
+  assert.deepEqual([...html.matchAll(/src="([^"]+)"/g)].map((m) => m[1]), ["https://csclipper.com/icon-192.png"]);
+  assert.ok(!/<script|a@example\.com/.test(html));
   const [row] = await s.rows("SELECT * FROM codes");
   assert.equal(row.expires_at - row.sent_at, 600_000);
   assert.match(row.code_hash, /^[0-9a-f]{64}$/);
