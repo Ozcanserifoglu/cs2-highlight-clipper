@@ -14,6 +14,7 @@ use cs2_clipper::model::{PlayerInfo, Slot, Timeline};
 use cs2_clipper::parse;
 use cs2_clipper::plan::{ClipPlan, RecordingPlan, build_plan};
 
+use super::account::Effect;
 use super::matches::MatchesView;
 use super::theme::{self, ACCENT, CARD, GREEN, LINE, MUTED, RED, icon};
 
@@ -55,6 +56,7 @@ pub struct ClipperApp {
     pub view: View,
     pub updater: super::updater::Updater,
     pub matches: MatchesView,
+    pub account_view: super::account::AccountView,
     pub clips: super::clips::ClipsView,
     pub overlay: super::overlay::OverlayView,
     /// Pick this player (SteamID64 or name) when the next demo opens.
@@ -354,6 +356,9 @@ impl ClipperApp {
         self.poll_loading();
         self.updater.poll();
         let ctx = ui.ctx().clone();
+        self.account_view.tick(&ctx, &self.matches.store);
+        self.account_view.dialogs(&ctx, &self.matches.store);
+        self.account_effect();
         self.matches.tick(&ctx, &self.settings);
 
         let dropped: Vec<PathBuf> = ctx.input(|i| {
@@ -418,7 +423,10 @@ impl ClipperApp {
         }
 
         if self.view == View::Matches {
-            if let Some(path) = self.matches.show(ui, &self.settings) {
+            if let Some(path) = self
+                .matches
+                .show(ui, &self.settings, &mut self.account_view)
+            {
                 let me = self.matches.account.steamid.trim().to_string();
                 self.preferred_player = (!me.is_empty()).then_some(me);
                 self.view = View::Highlights;
@@ -477,6 +485,21 @@ impl ClipperApp {
                 ACCENT,
             );
         }
+    }
+
+    /// Carry over what happened in the account to the form and the pages.
+    fn account_effect(&mut self) {
+        let typing_stays = match self.account_view.take_effect() {
+            None => return,
+            Some(Effect::SaveTyping) => {
+                self.matches.save_typing();
+                return;
+            }
+            Some(Effect::Merge) => true,
+            Some(Effect::Replace) => false,
+        };
+        self.matches.refresh_account(typing_stays);
+        self.overlay.reload();
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -1340,5 +1363,7 @@ fn code_box(ui: &mut egui::Ui, title: &str, text: &str) -> bool {
     pressed
 }
 
+#[cfg(test)]
+mod account_tests;
 #[cfg(test)]
 mod tests;

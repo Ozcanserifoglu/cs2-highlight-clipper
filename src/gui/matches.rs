@@ -30,6 +30,7 @@ use cs2_clipper::record::record_and_finish;
 use cs2_clipper::tools::find_or_fetch;
 use cs2_clipper::{auto, cs2};
 
+use super::account::AccountView;
 use super::theme::{self, ACCENT, BLUE, GREEN, MUTED, RED, icon};
 
 /// Run `work` on its own thread. Progress lines and the result come back
@@ -64,6 +65,21 @@ where
         ctx.request_repaint();
     });
     Job { rx }
+}
+
+/// `now`, with every field that is typed in `form` but not in `saved` yet.
+fn with_typing(form: &Account, saved: &Account, now: &Account) -> Account {
+    let fields = |a: &Account| match serde_json::to_value(a) {
+        Ok(serde_json::Value::Object(m)) => m,
+        _ => Default::default(),
+    };
+    let (form_fields, saved, mut all) = (fields(form), fields(saved), fields(now));
+    for (name, typed) in form_fields {
+        if saved.get(&name) != Some(&typed) {
+            all.insert(name, typed);
+        }
+    }
+    serde_json::from_value(all.into()).unwrap_or_else(|_| form.clone())
 }
 
 /// How often the app looks whether the player is away.
@@ -395,6 +411,29 @@ impl MatchesView {
         }
     }
 
+    /// Save what is typed in the form, if anything is.
+    pub fn save_typing(&mut self) {
+        if self.account != self.saved {
+            self.save_account();
+        }
+    }
+
+    /// Read the details again after they changed somewhere else. With
+    /// `typing_stays`, what is typed in the form but not saved is left alone.
+    pub fn refresh_account(&mut self, typing_stays: bool) {
+        match self.store.load() {
+            Ok(now) => {
+                self.account = if typing_stays {
+                    with_typing(&self.account, &self.saved, &now)
+                } else {
+                    now.clone()
+                };
+                self.saved = now;
+            }
+            Err(e) => self.message = Some((format!("{e:#}"), true)),
+        }
+    }
+
     /// Keep an answer the player gave, apart from what is typed in the form.
     pub fn remember(&mut self, f: impl Fn(&mut Account)) {
         f(&mut self.account);
@@ -701,7 +740,12 @@ impl MatchesView {
     }
 
     /// Draw the screen. Returns a demo to open in the highlights screen.
-    pub fn show(&mut self, ui: &mut egui::Ui, settings: &Settings) -> Option<PathBuf> {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        settings: &Settings,
+        account: &mut AccountView,
+    ) -> Option<PathBuf> {
         egui::Panel::left("account")
             .default_size(360.0)
             .min_size(300.0)
@@ -714,7 +758,7 @@ impl MatchesView {
                 ScrollArea::vertical()
                     .id_salt("account_form")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| self.form(ui, settings));
+                    .show(ui, |ui| self.form(ui, settings, account));
             });
         let mut open = None;
         egui::CentralPanel::default()
@@ -727,7 +771,7 @@ impl MatchesView {
         open
     }
 
-    fn form(&mut self, ui: &mut egui::Ui, settings: &Settings) {
+    fn form(&mut self, ui: &mut egui::Ui, settings: &Settings, account: &mut AccountView) {
         let a = &self.account;
         let relay = steam_relay().is_some();
         let done = [
@@ -979,14 +1023,7 @@ impl MatchesView {
                 ui.label(RichText::new("Unsaved changes").small().color(ACCENT));
             }
         });
-        ui.label(
-            RichText::new(format!(
-                "Kept in {} on this PC only.",
-                Account::path(&self.home).display()
-            ))
-            .small()
-            .color(MUTED),
-        );
+        account.section(ui, &self.store, &self.home);
         self.shortcut_section(ui);
     }
 

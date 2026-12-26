@@ -141,6 +141,10 @@ fn backdrop(root: &Path, fmt: Format, s: &Settings, tools: &Tools) -> Option<Bac
 
 impl OverlayView {
     /// Look for the newest clip again the next time the page shows.
+    pub fn reload(&mut self) {
+        self.loaded = false;
+    }
+
     pub fn refresh(&mut self) {
         self.grounds = Default::default();
         self.scene = None;

@@ -2,6 +2,7 @@
 //!
 //! `cs2clip [demo] [--config clipper.toml]`
 
+mod account;
 mod app;
 mod clips;
 mod editor;

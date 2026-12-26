@@ -83,13 +83,32 @@ pub fn sync(store: &AccountStore, cloud: &Cloud) -> Result<SyncDone, CloudError>
     } else {
         receive(store, cloud, &s)
     };
-    if done == Err(CloudError::SignedOut) {
-        // The files stay: signing in again goes on from here.
+    note_end(store, &s.token, done)
+}
+
+/// Remember when the server says the session is over. The files stay:
+/// signing in again goes on from here.
+fn note_end<T>(
+    store: &AccountStore,
+    token: &str,
+    answer: Result<T, CloudError>,
+) -> Result<T, CloudError> {
+    if matches!(answer, Err(CloudError::SignedOut)) {
         store
-            .update_session(&s.token, |s| s.expired = true)
+            .update_session(token, |s| s.expired = true)
             .map_err(here)?;
     }
-    done
+    answer
+}
+
+/// Agree to mail about new versions, or take that back.
+pub fn set_news(store: &AccountStore, cloud: &Cloud, news: bool) -> Result<(), CloudError> {
+    let s = store.session().ok_or(CloudError::SignedOut)?;
+    let news = note_end(store, &s.token, cloud.set_news(&s.token, news))?;
+    store
+        .update_session(&s.token, |s| s.news = news)
+        .map_err(here)?;
+    Ok(())
 }
 
 fn send(store: &AccountStore, cloud: &Cloud, s: &Session) -> Result<SyncDone, CloudError> {
@@ -149,7 +168,7 @@ pub fn sign_out(store: &AccountStore, cloud: &Cloud, anyway: bool) -> Result<(),
 /// Delete the account for good. The details stay in the app until it closes.
 pub fn delete_account(store: &AccountStore, cloud: &Cloud) -> Result<(), CloudError> {
     let s = store.session().ok_or(CloudError::SignedOut)?;
-    cloud.delete_account(&s.token)?;
+    note_end(store, &s.token, cloud.delete_account(&s.token))?;
     store.sign_out(true).map_err(here)
 }
 
@@ -389,6 +408,19 @@ mod tests {
             let s = store.session().unwrap();
             assert_eq!((s.expired, s.pending), (true, pending));
             assert_eq!(Account::load(dir.path()).unwrap(), before);
+        }
+        for news in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, _) = in_step(dir.path());
+            let server = FakeServer::always(401, r#"{"error":"signed_out"}"#);
+            let e = if news {
+                set_news(&store, &server.cloud(), true).unwrap_err()
+            } else {
+                delete_account(&store, &server.cloud()).unwrap_err()
+            };
+            assert_eq!(e, CloudError::SignedOut);
+            assert!(store.session().unwrap().expired);
+            assert_eq!(store.load().unwrap(), full());
         }
     }
 

@@ -2,13 +2,13 @@
 
 use std::path::Path;
 
-use eframe::egui::accesskit::Role;
-use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+pub use eframe::egui::accesskit::Role;
+pub use egui_kittest::Harness;
+pub use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::*;
 
-fn harness(app: ClipperApp) -> Harness<'static, ClipperApp> {
+pub fn harness(app: ClipperApp) -> Harness<'static, ClipperApp> {
     Harness::builder()
         .with_size(egui::vec2(1360.0, 860.0))
         .with_context_setup(crate::gui::theme::apply)
@@ -135,7 +135,7 @@ fn kind_filter_shows_only_clutches() {
     assert!(h.state().moments.len() > clutches);
 }
 
-fn matches_app(home: &Path) -> ClipperApp {
+pub fn matches_app(home: &Path) -> ClipperApp {
     ClipperApp {
         matches: MatchesView::new(home.to_path_buf()),
         ..Default::default()
