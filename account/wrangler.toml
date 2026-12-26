@@ -14,8 +14,7 @@ crons = ["0 * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "csclipper-account"
-# Filled in when the database is created. See README.md.
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "a4156d1f-f7f8-47d3-a7fe-7d075f14b9f4"
 
 [[ratelimits]]
 name = "IP_LIMIT"
