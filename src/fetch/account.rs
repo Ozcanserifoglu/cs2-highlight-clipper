@@ -131,6 +131,19 @@ pub struct Synced {
     /// Without the path of the watermark picture, a file on one PC.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub overlay: Option<crate::overlay::Overlay>,
+    /// The account has an overlay that this version cannot read.
+    #[serde(skip)]
+    pub overlay_unread: bool,
+}
+
+impl Synced {
+    /// As the account server keeps it.
+    pub fn from_json(json: serde_json::Value) -> serde_json::Result<Synced> {
+        let has_overlay = json.get("overlay").is_some_and(|o| !o.is_null());
+        let mut s: Synced = serde_json::from_value(json)?;
+        s.overlay_unread = has_overlay && s.overlay.is_none();
+        Ok(s)
+    }
 }
 
 impl fmt::Debug for Synced {
@@ -221,17 +234,21 @@ impl Account {
             hud: self.hud.clone(),
             cut: self.cut,
             overlay,
+            overlay_unread: false,
         }
     }
 
     /// Take over what an e-mail account keeps. What belongs to this PC stays.
     pub fn apply(&mut self, s: &Synced) {
-        let picture = self.overlay.take().map(|o| o.watermark.image);
         self.steamid.clone_from(&s.steamid);
         self.auth_code.clone_from(&s.auth_code);
         self.last_share_code.clone_from(&s.last_share_code);
         self.hud.clone_from(&s.hud);
         self.cut = s.cut;
+        if s.overlay_unread {
+            return;
+        }
+        let picture = self.overlay.take().map(|o| o.watermark.image);
         self.overlay.clone_from(&s.overlay);
         if let Some(o) = &mut self.overlay {
             o.watermark.image = picture.unwrap_or_default();

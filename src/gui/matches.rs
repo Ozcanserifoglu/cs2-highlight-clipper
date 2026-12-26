@@ -67,12 +67,26 @@ where
     Job { rx }
 }
 
-/// `now`, with every field that is typed in `form` but not in `saved` yet.
-fn with_typing(form: &Account, saved: &Account, now: &Account) -> Account {
-    let fields = |a: &Account| match serde_json::to_value(a) {
+fn fields(a: &Account) -> serde_json::Map<String, serde_json::Value> {
+    match serde_json::to_value(a) {
         Ok(serde_json::Value::Object(m)) => m,
         _ => Default::default(),
-    };
+    }
+}
+
+/// `now`, with what it does not have taken from `mine`.
+fn with_missing(now: &Account, mine: &Account) -> Account {
+    let (empty, mut all) = (fields(&Account::default()), fields(now));
+    for (name, value) in fields(mine) {
+        if all.get(&name) == empty.get(&name) {
+            all.insert(name, value);
+        }
+    }
+    serde_json::from_value(all.into()).unwrap_or_else(|_| now.clone())
+}
+
+/// `now`, with every field that is typed in `form` but not in `saved` yet.
+fn with_typing(form: &Account, saved: &Account, now: &Account) -> Account {
     let (form_fields, saved, mut all) = (fields(form), fields(saved), fields(now));
     for (name, typed) in form_fields {
         if saved.get(&name) != Some(&typed) {
@@ -399,9 +413,16 @@ impl MatchesView {
     }
 
     fn save_account(&mut self) -> bool {
-        match self.store.save(&self.account) {
-            Ok(()) => {
-                self.saved = self.account.clone();
+        // Only what was typed: the command line can have saved something or
+        // taken in newer settings since the form was read.
+        let (form, saved) = (&self.account, &self.saved);
+        match self
+            .store
+            .update(|now| *now = with_typing(form, saved, now))
+        {
+            Ok(a) => {
+                self.account = a.clone();
+                self.saved = a;
                 true
             }
             Err(e) => {
@@ -432,6 +453,15 @@ impl MatchesView {
             }
             Err(e) => self.message = Some((format!("{e:#}"), true)),
         }
+    }
+
+    /// Signed in on the command line while the app held details in memory:
+    /// they go to the account wherever it has nothing.
+    pub fn adopt_account(&mut self) {
+        let mine = self.account.clone();
+        self.refresh_account(false);
+        self.account = with_missing(&self.account, &mine);
+        self.save_typing();
     }
 
     /// Keep an answer the player gave, apart from what is typed in the form.

@@ -37,6 +37,8 @@ pub enum Effect {
     SaveTyping,
     /// Read the details again, and leave alone what is typed but not saved.
     Merge,
+    /// The player signed in outside the app, which held details in memory.
+    Adopt,
     /// Read the details again: they are another set now.
     Replace,
 }
@@ -76,6 +78,8 @@ pub struct AccountView {
     /// As the store had them at the start of this frame.
     mode: Mode,
     session: Option<Session>,
+    /// `mode` and `session` have been read at least once.
+    looked: bool,
     dialog: Option<Dialog>,
     job: Option<Receiver<Answer>>,
     syncing: Option<Receiver<Result<SyncDone, CloudError>>>,
@@ -107,6 +111,7 @@ impl AccountView {
             },
             mode: Mode::SignedOut,
             session: None,
+            looked: false,
             dialog: None,
             job: None,
             syncing: None,
@@ -177,8 +182,10 @@ impl AccountView {
         }
         let mode = store.mode();
         // Here, or on the command line while the app is open.
-        if mode != self.mode && self.effect.is_none() {
+        let first_look = !std::mem::replace(&mut self.looked, true);
+        if mode != self.mode && !first_look && self.effect.is_none() {
             self.effect = match (self.mode, mode) {
+                (Mode::SignedOut, Mode::SignedIn) => Some(Effect::Adopt),
                 (_, Mode::SignedIn) => Some(Effect::Merge),
                 // The details of a deleted account stay until the app closes.
                 (Mode::SignedIn, _) if !matches!(self.dialog, Some(Dialog::Delete(_))) => {
@@ -191,7 +198,15 @@ impl AccountView {
             self.dialog = None;
         }
         self.mode = mode;
-        self.session = store.session();
+        let session = store.session();
+        // The details were deleted here: get them again.
+        if let (Some(old), Some(new)) = (&self.session, &session)
+            && new.revision < old.revision
+        {
+            self.synced = false;
+            self.next_sync = None;
+        }
+        self.session = session;
         self.keep_in_step(ctx, store);
     }
 
@@ -365,9 +380,15 @@ impl AccountView {
                 ui.label(small(
                     "You are signed out of your account. Your details are still on this PC.".into(),
                 ));
-                if ui.button("Sign in again").clicked() {
-                    self.open_login();
-                }
+                ui.horizontal(|ui| {
+                    if ui.button("Sign in again").clicked() {
+                        self.open_login();
+                    }
+                    let sign_out = egui::Button::new("Sign out");
+                    if ui.add_enabled(self.job.is_none(), sign_out).clicked() {
+                        self.sign_out(&ctx, store, false);
+                    }
+                });
             }
         }
         if let Some(note) = &self.note {
@@ -445,10 +466,14 @@ impl AccountView {
                                 }));
                             }
                         });
-                        cancel = ui.add(theme::primary("Cancel")).clicked();
+                        // Once asked for, it cannot be taken back.
+                        cancel = ui.add_enabled(!busy, theme::primary("Cancel")).clicked();
+                        if busy {
+                            ui.spinner();
+                        }
                     });
                 });
-                !(shut || cancel)
+                busy || !(shut || cancel)
             }
         };
         if keep && self.dialog.is_none() {

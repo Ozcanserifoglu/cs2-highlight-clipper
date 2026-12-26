@@ -88,6 +88,8 @@ pub struct ClipperApp {
     close_warning: bool,
     /// Why "Continue without" did not work.
     choice_error: Option<String>,
+    /// That question waits for the next start.
+    ask_later: bool,
 }
 
 /// The "Install CS Clipper on this PC" bar.
@@ -499,14 +501,15 @@ impl ClipperApp {
     /// Nothing changes until the player picks.
     fn ask_old_player(&mut self, ctx: &egui::Context) {
         // A file that cannot be read is the player's to fix, not to clear.
-        if !self.account_view.undecided()
+        if self.ask_later
+            || !self.account_view.undecided()
             || self.account_view.window_open()
             || self.matches.store.load().is_err()
         {
             return;
         }
-        let (mut keep, mut without) = (false, false);
-        window(
+        let (mut keep, mut without, mut later) = (false, false, false);
+        let escape = window(
             ctx,
             "old",
             "CS Clipper now keeps your details only with an account",
@@ -524,12 +527,15 @@ impl ClipperApp {
                         .add(theme::primary("Keep them with your e-mail"))
                         .clicked();
                     without = ui.button("Continue without").clicked();
+                    later = ui.button("Ask me later").clicked();
                 });
             },
         );
         if keep {
             self.account_view.open_login();
         }
+        // The file goes on working as it did until the next start asks again.
+        self.ask_later = later || escape;
         if without {
             // The details stay in the app until it closes.
             self.choice_error = match self.matches.store.sign_out(true) {
@@ -584,6 +590,11 @@ impl ClipperApp {
             None => return,
             Some(Effect::SaveTyping) => {
                 self.matches.save_typing();
+                return;
+            }
+            Some(Effect::Adopt) => {
+                self.matches.adopt_account();
+                self.overlay.reload();
                 return;
             }
             Some(Effect::Merge) => true,

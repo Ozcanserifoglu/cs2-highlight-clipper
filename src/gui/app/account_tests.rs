@@ -487,9 +487,15 @@ fn no_choice_changes_nothing() {
         let mut h = harness(app_with(home.path(), &server));
         h.run_steps(3);
         h.get_by_label(ASKS);
-        h.key_press(egui::Key::Escape);
+        // Whoever cannot or will not choose now goes on as before.
+        click(&mut h, "Ask me later");
+        assert!(!sees(&h, ASKS));
+        h.state_mut().view = View::Highlights;
+        h.run_steps(2);
+        h.get_by_label("My matches").click();
         h.run_steps(3);
-        h.get_by_label(ASKS);
+        assert_eq!(h.state().view, View::Matches);
+        assert_eq!(h.state().matches.account, details());
         assert!(press_close(&mut h).is_empty());
         drop(h);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
@@ -592,4 +598,97 @@ fn nothing_to_lose_closes_right_away() {
     restarting.state_mut().closing_for_restart = true;
     assert!(press_close(&mut restarting).is_empty());
     assert!(!sees(&restarting, WARNS));
+}
+
+#[test]
+fn an_ended_session_can_be_signed_out() {
+    let home = tempfile::tempdir().unwrap();
+    sign_in_on_disk(home.path(), 2);
+    let server = Server::with(2, Value::Null);
+    server.session_over.store(true, Ordering::Relaxed);
+    let mut h = harness(app_with(home.path(), &server));
+    wait_for(&mut h, "Sign in again");
+    click(&mut h, "Sign out");
+    wait_for(&mut h, NOT_SAVED);
+    assert_eq!(h.state().matches.account, Account::default());
+    assert_eq!(Account::load(home.path()).unwrap(), Account::default());
+}
+
+#[test]
+fn saving_leaves_alone_what_came_in_elsewhere() {
+    // The command line took over newer settings while the app was open.
+    let home = tempfile::tempdir().unwrap();
+    let (mut h, _) = signed_in(home.path());
+    let mut there = details().synced();
+    there.hud = "full".into();
+    let other = AccountStore::open(home.path());
+    assert!(other.received("TOKEN", 3, &there).unwrap());
+    h.state_mut().matches.account.auth_code = "TYPED-TYPED-TYPE".into();
+    h.run_steps(2);
+    click(&mut h, "Save");
+    let a = other.load().unwrap();
+    assert_eq!(
+        (a.hud.as_str(), a.auth_code.as_str()),
+        ("full", "TYPED-TYPED-TYPE")
+    );
+    assert_eq!(h.state().matches.account, a);
+}
+
+#[test]
+fn signing_in_elsewhere_keeps_what_is_in_the_app() {
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::with(0, Value::Null);
+    let mut h = signed_out(home.path(), &server);
+    h.state_mut()
+        .matches
+        .remember(|a| a.steam_api_key = "KEY".into());
+    let session = Session {
+        token: "TOKEN".into(),
+        email: "a@example.com".into(),
+        ..Default::default()
+    };
+    // The account knows the player, but this PC's key is only in the app.
+    let there = Account {
+        steamid: "76561198000000002".into(),
+        ..Default::default()
+    };
+    AccountStore::open(home.path())
+        .sign_in(session, &there)
+        .unwrap();
+    until(&mut h, "the settings being sent", |_| {
+        server.asked().contains(&"PUT /v1/settings".to_string())
+    });
+    let a = Account::load(home.path()).unwrap();
+    assert_eq!(a.steamid, "76561198000000002");
+    assert_eq!(
+        (a.auth_code, a.steam_api_key),
+        (details().auth_code, "KEY".into())
+    );
+}
+
+#[test]
+fn a_deleted_file_comes_back_while_the_app_is_open() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut h, server) = signed_in(home.path());
+    std::fs::remove_file(Account::path(home.path())).unwrap();
+    until(&mut h, "the file", |_| Account::path(home.path()).exists());
+    h.run_steps(3);
+    assert_eq!(h.state().matches.account, details());
+    assert!(!server.asked().contains(&"PUT /v1/settings".to_string()));
+}
+
+#[test]
+fn a_running_delete_cannot_be_cancelled() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut h, server) = signed_in(home.path());
+    click(&mut h, "Delete account");
+    {
+        let _slow = server.has.lock().unwrap();
+        click(&mut h, "Delete account");
+        assert!(h.get_by_label("Cancel").accesskit_node().is_disabled());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Delete your account?").is_some());
+    }
+    wait_for(&mut h, NOT_SAVED);
 }

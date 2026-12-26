@@ -41,8 +41,18 @@ pub struct Remote {
     /// Goes up with every save.
     pub revision: u64,
     /// None when nothing was saved yet.
+    #[serde(deserialize_with = "settings")]
     pub settings: Option<Synced>,
     pub news: bool,
+}
+
+fn settings<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Synced>, D::Error> {
+    Option::<Value>::deserialize(d)?
+        .map(Synced::from_json)
+        .transpose()
+        .map_err(serde::de::Error::custom)
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]

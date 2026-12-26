@@ -308,6 +308,29 @@ fn login_asks_which_settings_to_keep() {
 }
 
 #[test]
+fn setting_something_after_deleting_the_file_loses_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    signed_in(home);
+    std::fs::remove_file(Account::path(home)).unwrap();
+    let server = Server::start(1, serde_json::to_value(details().synced()).unwrap());
+    let set = [
+        "account",
+        "set",
+        "--steamid",
+        "76561198000000002",
+        "--no-prompt",
+    ];
+    let r = run(home, &server.url, "", &set);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let has = server.has.lock().unwrap().1.clone();
+    assert_eq!(
+        (&has["steamid"], &has["hud"]),
+        (&json!("76561198000000002"), &json!("full"))
+    );
+}
+
+#[test]
 fn offline_is_a_warning_and_logout_asks() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();

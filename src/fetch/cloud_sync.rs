@@ -8,7 +8,7 @@ use anyhow::Result;
 
 use super::account::Synced;
 use super::cloud::{Cloud, CloudError, Login};
-use super::store::{AccountStore, Session};
+use super::store::{AccountStore, Mode, Session};
 
 #[derive(Debug)]
 pub enum AfterLogin {
@@ -56,7 +56,9 @@ pub fn choose(store: &AccountStore, login: Login, keep: Keep) -> Result<()> {
         email: login.email,
         news: login.remote.news,
         revision: login.remote.revision,
-        pending: a.synced() != there,
+        // The account's own set needs no sending, even when this version could
+        // not read all of it.
+        pending: keep == Keep::ThisPc && a.synced() != there,
         expired: false,
     };
     store.sign_in(session, &a)
@@ -120,6 +122,9 @@ fn send(store: &AccountStore, cloud: &Cloud, s: &Session) -> Result<SyncDone, Cl
 
 fn receive(store: &AccountStore, cloud: &Cloud, s: &Session) -> Result<SyncDone, CloudError> {
     let remote = cloud.settings(&s.token)?;
+    if remote.settings.is_none() && store.load().map_err(here)?.synced() != Synced::default() {
+        return send(store, cloud, s);
+    }
     if remote.news != s.news {
         store
             .update_session(&s.token, |s| s.news = remote.news)
@@ -146,7 +151,11 @@ pub enum SignOutError {
 /// Sign out on this PC and take the details off it. `anyway` also when the
 /// last changes could not be sent.
 pub fn sign_out(store: &AccountStore, cloud: &Cloud, anyway: bool) -> Result<(), SignOutError> {
-    let pending = || store.session().is_some_and(|s| s.pending);
+    // Without a readable session nobody knows whether something waits.
+    let pending = || match store.session() {
+        Some(s) => s.pending,
+        None => store.mode() == Mode::SignedIn,
+    };
     if pending() {
         let _ = sync(store, cloud);
         if pending() && !anyway {
@@ -186,7 +195,7 @@ mod tests {
     use crate::fetch::account::tests::full;
     use crate::fetch::cloud::tests::{FakeServer, TOKEN};
     use crate::fetch::store::tests::on_disk;
-    use crate::fetch::{Account, Mode, Remote, Synced};
+    use crate::fetch::{Account, Remote};
 
     /// What the server has: the revision, and the settings when there are any.
     type Saved = Arc<Mutex<(u64, Option<Synced>)>>;
@@ -474,6 +483,72 @@ mod tests {
         sign_out(&store, &server.cloud(), true).unwrap();
         assert_eq!(store.load().unwrap(), full().local_only());
         assert_eq!(store.session(), None);
+    }
+
+    #[test]
+    fn a_deleted_file_comes_back_from_the_account() {
+        // What the app tells the player to do with a file it cannot read.
+        for (change_before, change_after) in [(false, false), (true, false), (false, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, has) = in_step(dir.path());
+            if change_before {
+                store.update(|a| a.hud = "full".into()).unwrap();
+            }
+            std::fs::remove_file(Account::path(dir.path())).unwrap();
+            if change_after {
+                store.update(|a| a.hud = "full".into()).unwrap();
+            }
+            let server = server(&has, || {});
+            assert_eq!(sync(&store, &server.cloud()).unwrap(), SyncDone::Received);
+            assert_eq!(server.asked(), ["GET /v1/settings"]);
+            assert_eq!(store.load().unwrap().synced(), full().synced());
+            assert_eq!(store.session().unwrap().revision, 2);
+        }
+        // Nothing there to bring back: what is here goes.
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = in_step(dir.path());
+        std::fs::remove_file(Account::path(dir.path())).unwrap();
+        store.update(|a| a.hud = "full".into()).unwrap();
+        let has = saved(0, None);
+        let server = server(&has, || {});
+        assert_eq!(sync(&store, &server.cloud()).unwrap(), SyncDone::Sent);
+        assert_eq!(has.lock().unwrap().1.as_ref().unwrap().hud, "full");
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_read_warns_before_sign_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = in_step(dir.path());
+        store.update(|a| a.hud = "full".into()).unwrap();
+        std::fs::write(dir.path().join("session.toml"), "token = [broken").unwrap();
+        let before = on_disk(dir.path());
+        let server = FakeServer::offline();
+        let e = sign_out(&store, &server.cloud(), false).unwrap_err();
+        assert_eq!(e, SignOutError::Unsent);
+        assert_eq!(on_disk(dir.path()), before);
+        sign_out(&store, &server.cloud(), true).unwrap();
+        assert_eq!(store.mode(), Mode::SignedOut);
+    }
+
+    #[test]
+    fn an_overlay_from_a_newer_version_leaves_this_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = in_step(dir.path());
+        let mut there = serde_json::to_value(full().synced()).unwrap();
+        there["hud"] = json!("full");
+        there["overlay"] = json!({"look": "hologram"});
+        let text = json!({"revision": 5, "settings": there, "news": true}).to_string();
+        let server = FakeServer::always(200, &text);
+        assert_eq!(sync(&store, &server.cloud()).unwrap(), SyncDone::Received);
+        let a = store.load().unwrap();
+        assert_eq!((a.hud.as_str(), a.overlay), ("full", full().overlay));
+
+        // Signing in on a new PC does not send the loss back either.
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::open(dir.path());
+        let remote = server.cloud().settings(TOKEN).unwrap();
+        finish_login(&store, login(5, remote.settings)).unwrap();
+        assert!(!store.session().unwrap().pending);
     }
 
     #[test]

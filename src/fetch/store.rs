@@ -215,7 +215,13 @@ impl AccountStore {
             return Ok(());
         }
         let old = self.readable()?;
-        if mode == Mode::SignedIn
+        if mode == Mode::SignedIn && !Account::path(&self.dir).exists() {
+            // The account's copy is still to come back (see `read_session`).
+            // What is saved before that must not go over it.
+            if let Some(s) = self.read_session() {
+                self.write_session(&s)?;
+            }
+        } else if mode == Mode::SignedIn
             && old.synced() != a.synced()
             && let Some(mut s) = self.read_session()
             && !s.pending
@@ -234,7 +240,15 @@ impl AccountStore {
 
     fn read_session(&self) -> Option<Session> {
         let text = std::fs::read_to_string(self.session_path()).ok()?;
-        toml::from_str(&text).ok()
+        let mut s: Session = toml::from_str(&text).ok()?;
+        if !Account::path(&self.dir).exists() {
+            // Signing in always writes that file, so the player deleted it,
+            // for example because it was broken. Nothing of the account is
+            // here any more, and nothing is not a change to send.
+            s.revision = 0;
+            s.pending = false;
+        }
+        Some(s)
     }
 
     fn write_session(&self, s: &Session) -> Result<()> {

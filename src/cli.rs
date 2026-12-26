@@ -534,6 +534,7 @@ pub fn run() -> Result<ExitCode> {
                 AccountCmd::Logout => logout(&store)?,
                 AccountCmd::Signin => {
                     needs_account(&store)?;
+                    bring_back(&store);
                     println!("Opening the Steam sign in page in your browser…");
                     let id = cs2_clipper::fetch::steam_login::sign_in(
                         &UreqHttp::default(),
@@ -557,6 +558,7 @@ pub fn run() -> Result<ExitCode> {
                     if !folders || !no_prompt || steamid.is_some() || last_code.is_some() {
                         needs_account(&store)?;
                     }
+                    bring_back(&store);
                     let mut a = store.load()?;
                     let path_text = |p: PathBuf| p.display().to_string();
                     if let Some(v) = steamid {
@@ -589,6 +591,7 @@ pub fn run() -> Result<ExitCode> {
             let home = cli.home.unwrap_or_else(app_dir);
             let store = AccountStore::open(&home);
             details_for_now(&store)?;
+            bring_back(&store);
             let gc: Box<dyn MatchLookup> = match gc_file {
                 Some(f) => Box::new(SavedReply(f)),
                 None => Box::new(InAppGc::new()?),
@@ -858,6 +861,14 @@ fn send_changes(store: &AccountStore) {
         && let Err(e) = cloud_sync::sync(store, &cloud(&UreqHttp::default()))
     {
         eprintln!("Your account is not up to date: {e}");
+    }
+}
+
+/// Get the account's details first when this PC has none of them, as after
+/// deleting a broken file: what changes here would go over them.
+fn bring_back(store: &AccountStore) {
+    if store.session().is_some_and(|s| s.revision == 0) {
+        send_changes(store);
     }
 }
 
